@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from .vfs import Node, User, UserDb, Vfs, mode_string
+from .vfs import Node, User, UserDb, Vfs
 
 HOSTNAME = "prod-fin-srv-01"
 PATH_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")

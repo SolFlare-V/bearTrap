@@ -1,13 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Pause, Play, RotateCcw, SkipBack, SkipForward } from 'lucide-react';
+import { stripAnsi } from '@/lib/ansi.js';
 
 const FETCH_OPTS = { credentials: 'same-origin' };
-
-function stripAnsi(text) {
-  return String(text || '')
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
-}
 
 function formatOffset(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -162,7 +157,7 @@ export default function SessionReplay({ session, onUnauthorized }) {
                   key={s}
                   type="button"
                   onClick={() => setSpeed(s)}
-                  className={`rounded-sm px-2 py-0.5 text-[13px] font-semibold ${
+                  className={`min-h-[1.75rem] min-w-[2rem] rounded-sm px-2.5 py-1 text-[13px] font-semibold ${
                     speed === s ? 'bg-fill-amber text-strip-ink' : 'text-cloud-2 hover:text-hi'
                   }`}
                 >
@@ -184,7 +179,7 @@ export default function SessionReplay({ session, onUnauthorized }) {
               setCursor(Number(e.target.value));
             }}
             aria-label="Replay timeline scrubber"
-            className="w-full accent-sig-amber"
+            className="h-6 w-full accent-sig-amber"
           />
         </div>
 

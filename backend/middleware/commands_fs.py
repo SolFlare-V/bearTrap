@@ -6,7 +6,6 @@ import hashlib
 import posixpath
 import re
 import time
-from typing import Any
 
 from .shellcore import Result, ShellState, clip, colorize, columns, human_size, ls_date
 from .vfs import FsError, Node, User, mode_string

@@ -183,7 +183,12 @@ def run_bot(base_url: str, demo_ip: str | None) -> str:
         "exit",
     ]
     for c in cmds:
-        out = ws.send_cmd(c)
+        try:
+            out = ws.send_cmd(c)
+        except EOFError:
+            # The trap closes the session after `exit` (or when a rule blocks the attacker): normal end of the script.
+            print(f"[bot] $ {c} -> session ended by the trap")
+            break
         print(f"[bot] $ {c} -> {len(out)} bytes")
         time.sleep(0.03)
     ws.close()
@@ -228,7 +233,11 @@ def run_human(base_url: str, demo_ip: str | None, *, pace: float = 0.85) -> str:
     ]
     for cmd in steps:
         time.sleep(pace)
-        out = ws.send_cmd(cmd)
+        try:
+            out = ws.send_cmd(cmd)
+        except EOFError:
+            print(f"[human] $ {cmd} -> session ended by the trap")
+            break
         print(f"[human] $ {cmd} -> {len(out)} bytes")
     ws.close()
 

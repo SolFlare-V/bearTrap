@@ -26,7 +26,7 @@ from . import sysinfo, tarpit
 from .commands_fs import FsCommands
 from .commands_sys import SysCommands
 from .llm_adapter import LLMRouter, LLMUnavailable
-from .shellcore import ADMIN_SUDO_PASSWORD, HOSTNAME, PATH_DIRS, SUDO_TTL_S, Result, ShellState, clip
+from .shellcore import ADMIN_SUDO_PASSWORD, PATH_DIRS, SUDO_TTL_S, Result, ShellState, clip
 from .shellparse import ParseError, Segment, SimpleCmd, expand_word, parse
 from .vfs import FsError, Seed, User, UserDb, Vfs, normalize
 

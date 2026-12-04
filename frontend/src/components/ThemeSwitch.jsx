@@ -32,7 +32,7 @@ export default function ThemeSwitch({ className = '' }) {
               setPref(value);
               setPrefState(value);
             }}
-            className={`inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-sm transition-colors ${
+            className={`inline-flex min-h-[1.75rem] items-center gap-1.5 rounded-sm px-2.5 py-1 text-sm transition-colors ${
               active ? 'bg-fill-amber font-bold text-strip-ink' : 'text-cloud-2 hover:bg-deck-700 hover:text-hi'
             }`}
           >

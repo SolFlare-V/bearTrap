@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Check, ChevronDown, FileSearch, FileText, History, LayoutDashboard, LogOut, Network, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Activity, Check, FileSearch, FileText, History, LayoutDashboard, Network, ShieldAlert } from 'lucide-react';
 import LiveFeed from '@/components/LiveFeed.jsx';
 import SessionStrip from '@/components/SessionStrip.jsx';
 import DescentTrack from '@/components/DescentTrack.jsx';
@@ -14,63 +14,13 @@ import Overview from '@/components/Overview.jsx';
 import StoryLine from '@/components/StoryLine.jsx';
 import TerminalMirror from '@/components/TerminalMirror.jsx';
 import ViewBoundary from '@/components/ViewBoundary.jsx';
-import { TrapMark } from '@/components/TrapMark.jsx';
-import ThemeSwitch from '@/components/ThemeSwitch.jsx';
+import DashboardHeader from '@/components/DashboardHeader.jsx';
+import { formatRelativeTime, normalizeEventsPayload, normalizeSessionsPayload, readHash, sortSessionsDesc } from '@/lib/dashboardState.js';
 import { isMuted } from '@/lib/trapStats.js';
 
 const MAX_EVENTS = 400;
 const MAX_SEEN_IDS = 5000;
-const MAX_SESSIONS = 500;
 const FETCH_OPTS = { credentials: 'same-origin' };
-
-function formatRelativeTime(iso) {
-  if (!iso) return '—';
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (Number.isNaN(diffSec)) return '—';
-  if (diffSec < 5) return 'just now';
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const min = Math.floor(diffSec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hrs = Math.floor(min / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
-
-// Deep links: #view=<tab>&s=<session id>. Lets a screen be shared or reloaded exactly as it was.
-const TAB_IDS = ['overview', 'feed', 'investigation', 'dossier', 'replay', 'case', 'vaccines'];
-const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function readHash() {
-  try {
-    const p = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    const view = p.get('view');
-    const s = p.get('s');
-    return { tab: TAB_IDS.includes(view) ? view : null, sid: s && SESSION_ID_RE.test(s) ? s : null };
-  } catch {
-    return { tab: null, sid: null };
-  }
-}
-
-function normalizeSessionsPayload(data) {
-  if (Array.isArray(data)) return data;
-  if (Array.isArray(data?.sessions)) return data.sessions;
-  return [];
-}
-
-function normalizeEventsPayload(data) {
-  if (Array.isArray(data)) return data;
-  if (Array.isArray(data?.events)) return data.events;
-  return [];
-}
-
-function sortSessionsDesc(list) {
-  const sorted = [...list].sort((a, b) => {
-    const ta = new Date(a.last_active_at || a.started_at || 0).getTime();
-    const tb = new Date(b.last_active_at || b.started_at || 0).getTime();
-    return tb - ta;
-  });
-  return sorted.slice(0, MAX_SESSIONS);
-}
 
 const VIEW_GROUPS = [
   { label: 'Watch', tabs: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'feed', label: 'Live Feed', icon: Activity }] },
@@ -292,6 +242,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
   }, [handleUnauthorized, trackSeenId]);
 
   useEffect(() => {
+    const highlightTimers = highlightTimersRef.current;
     fetchHealth();
     fetchInitialState();
 
@@ -301,8 +252,8 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
     return () => {
       clearInterval(healthInterval);
       clearInterval(clockInterval);
-      highlightTimersRef.current.forEach((timer) => clearTimeout(timer));
-      highlightTimersRef.current.clear();
+      highlightTimers.forEach((timer) => clearTimeout(timer));
+      highlightTimers.clear();
     };
   }, [fetchHealth, fetchInitialState]);
 
@@ -625,9 +576,6 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
     setSelectedSessionId((prev) => (prev === sessionId ? null : sessionId));
   }, []);
 
-  const engineOk = !healthError && health?.status === 'ok';
-  const dbOk = !healthError && Boolean(health?.database?.ok);
-  const ghostOk = !healthError && Boolean(health?.ghost?.ok);
   const aiName = health?.llm?.configured ? health.llm.provider : null;
   const eventCount = useMemo(() => events.filter((e) => e.type !== 'MILESTONE').length, [events]);
 
@@ -656,21 +604,8 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
   const acknowledgeAll = () => setAcked(Object.fromEntries(sessions.map((x) => [x.id, x.event_count ?? 0])));
 
   const [showEnded, setShowEnded] = useState(false);
-  const [sysOpen, setSysOpen] = useState(false);
   const [focusOpen, setFocusOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(false); // phones and tablets: the list is a drawer
-  const sysRef = useRef(null);
-  useEffect(() => {
-    if (!sysOpen) return undefined;
-    const onKey = (e) => e.key === 'Escape' && setSysOpen(false);
-    const onDown = (e) => sysRef.current && !sysRef.current.contains(e.target) && setSysOpen(false);
-    document.addEventListener('keydown', onKey);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-    };
-  }, [sysOpen]);
   const liveSessions = useMemo(() => sessions.filter((x) => !isMuted(x) || x.id === selectedSessionId), [sessions, selectedSessionId]);
   const endedSessions = useMemo(() => sessions.filter((x) => isMuted(x) && x.id !== selectedSessionId), [sessions, selectedSessionId]);
   const renderStrip = (x) => (
@@ -736,88 +671,19 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
 
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-deck-900 font-board text-cloud">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-1.5 border-b border-deck-600 bg-deck-800 px-4 py-2 sm:px-5 sm:py-3">
-        <div className="flex items-center gap-3.5">
-          <TrapMark className="h-10 w-10" />
-          <div className="leading-tight">
-            <p className="font-boardc text-[22px] font-semibold tracking-tight text-hi">BearTrap Watch</p>
-            <p className="hidden text-sm text-cloud-2 sm:block">Live attacker activity</p>
-          </div>
-          <span
-            className={`ml-1 inline-flex items-center gap-2 rounded-full px-3 py-1 text-sm font-bold ${
-              wsState === 'LIVE' ? 'bg-sig-ok/15 text-sig-ok' : 'bg-sig-amber/15 text-sig-amber'
-            }`}
-          >
-            <span className={`h-2 w-2 rounded-full ${wsState === 'LIVE' ? 'animate-pulse bg-fill-ok' : 'bg-fill-amber'}`} aria-hidden="true" />
-            {wsState}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-          <div ref={sysRef} className="relative">
-            <button
-              type="button"
-              aria-expanded={sysOpen}
-              aria-controls="systems-detail"
-              onClick={() => setSysOpen((v) => !v)}
-              className="inline-flex min-h-[2.75rem] items-center gap-1.5 rounded px-2 transition-colors hover:bg-deck-700 sm:min-h-0 sm:py-1"
-            >
-              <Light
-                ok={engineOk && dbOk && ghostOk}
-                warn={!healthError && !(engineOk && dbOk && ghostOk)}
-                label="Systems"
-                value={healthError ? 'offline' : engineOk && dbOk && ghostOk ? 'all ok' : 'check'}
-              />
-              <ChevronDown className={`h-4 w-4 text-cloud-3 transition-transform ${sysOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
-            </button>
-            {sysOpen && (
-              <div id="systems-detail" className="absolute left-0 top-full z-40 mt-2 w-max max-w-[90vw] space-y-2 rounded border border-deck-600 bg-deck-800 p-3 shadow-lg sm:left-auto sm:right-0">
-                <Light ok={engineOk} warn={!engineOk && !healthError} label="Engine" value={healthError ? 'offline' : health?.status || '…'} />
-                <div><Light ok={dbOk} label="Database" value={dbOk ? 'ok' : 'error'} /></div>
-                <div>
-                  <Light
-                    ok={ghostOk}
-                    warn={!ghostOk}
-                    label="Ghost admin"
-                    value={ghostOk ? (health?.ghost?.age_s != null ? `ok, ${health.ghost.age_s}s ago` : 'ok') : health?.ghost?.error || 'waiting'}
-                  />
-                </div>
-                {aiName && <div><Light ok label="AI" value={aiName} /></div>}
-              </div>
-            )}
-          </div>
-
-          <span className="hidden h-6 w-px bg-deck-600 md:block" aria-hidden="true" />
-
-          <div className="flex items-baseline gap-5 text-[15px]">
-            <span><span className="font-boardc text-xl font-semibold text-hi">{sessions.length}</span> <span className="text-cloud-2">sessions</span></span>
-            <span><span className="font-boardc text-xl font-semibold text-hi">{eventCount}</span> <span className="text-cloud-2">events</span></span>
-          </div>
-
-          <ThemeSwitch />
-
-          <button
-            type="button"
-            onClick={() => {
-              fetchHealth();
-              fetchInitialState();
-            }}
-            title="Refresh"
-            aria-label="Refresh telemetry"
-            className="inline-flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center rounded border border-deck-500 p-2 text-cloud-2 transition-colors hover:border-cloud-3 hover:bg-deck-700 hover:text-hi sm:min-h-0 sm:min-w-0"
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="inline-flex min-h-[2.75rem] items-center gap-2 rounded border border-deck-500 px-3 py-1.5 text-[15px] font-medium text-cloud transition-colors hover:border-cloud-3 hover:bg-deck-700 sm:min-h-0"
-          >
-            <LogOut className="h-4 w-4" aria-hidden="true" />
-            <span>Sign out</span>
-          </button>
-        </div>
-      </header>
+      <DashboardHeader
+        wsState={wsState}
+        health={health}
+        healthError={healthError}
+        aiName={aiName}
+        sessionCount={sessions.length}
+        eventCount={eventCount}
+        onRefresh={() => {
+          fetchHealth();
+          fetchInitialState();
+        }}
+        onSignOut={onSignOut}
+      />
 
       <a href="#defender-views" onClick={(e) => { e.preventDefault(); document.querySelector('#defender-views button')?.focus(); }} className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-fill-amber focus:px-3 focus:py-1.5 focus:text-[14px] focus:font-bold focus:text-strip-ink">
         Skip to the views
@@ -1046,15 +912,5 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
         </div>
       </main>
     </div>
-  );
-}
-
-function Light({ ok, warn, label, value }) {
-  return (
-    <span className="inline-flex items-center gap-2 text-[15px]">
-      <span className={`h-2.5 w-2.5 rounded-full ${ok ? 'bg-fill-ok' : warn ? 'bg-fill-amber' : 'bg-fill-bot'}`} aria-hidden="true" />
-      <span className="text-cloud-3">{label}</span>
-      <span className={`font-medium ${ok ? 'text-cloud' : warn ? 'text-sig-amber' : 'text-sig-bot'}`}>{value}</span>
-    </span>
   );
 }

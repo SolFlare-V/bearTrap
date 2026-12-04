@@ -12,7 +12,7 @@ export const REDACT_RUN = REDACT_CHAR.repeat(8);
 // zero-width characters are stripped before matching; `mysql -p Secret` (space after -p) is ambiguous and left alone.
 export const MAX_INPUT = 2000;
 const TRUNC_MARK = '...[truncated]';
-const ZERO_WIDTH_RE = /[​-‍⁠﻿]/g;
+const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
 
 // key names: a bounded prefix and suffix around a secret word ("DB_PASSWORD", "x-api-key"), `pass` (DBPASS, DB_PASS),
 // and the bare segment `pw`. "bypass" is not a key.

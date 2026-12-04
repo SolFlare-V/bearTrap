@@ -223,6 +223,7 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
                 value={bcPath}
                 onChange={(e) => setBcPath(e.target.value)}
                 placeholder="Optional path (e.g. /home/admin/keys.env)"
+                aria-label="Optional path for the breadcrumb file"
                 className="min-w-0 flex-1 rounded border border-deck-500 bg-deck-800 px-2.5 py-1.5 font-board text-[13px] text-hi placeholder:text-cloud-3"
               />
             </div>

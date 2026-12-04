@@ -78,7 +78,7 @@ export default function TrapLayout({ sessions, metrics, milestones }) {
           <div className="min-w-0">
             <p className="text-[14px] leading-tight text-cloud-3">Attacker time wasted</p>
             <p className={`font-boardc ${numSize} font-bold leading-[1.1] text-sig-amber`}>{h.dwellText}</p>
-            <p className="text-[14px] leading-tight text-cloud-2">Delay the trap added to this attacker's replies</p>
+            <p className="text-[14px] leading-tight text-cloud-2">Delay the trap added to this attacker&apos;s replies</p>
           </div>
           <dl className="min-w-0">
             <Fact label="Techniques mapped" value={`${h.techniquePct}%`} />

@@ -152,7 +152,7 @@ Generate random values in PowerShell:
 -join ((48..57 + 97..102) | Get-Random -Count 48 | ForEach-Object { [char]$_ })
 ```
 
-The database passwords default to `1234` (development only; the database is never published to the host).
+Use the same command to generate `POSTGRES_PASSWORD` and `APP_DB_PASSWORD` (two different values). The database is never published to the host.
 
 ### 2. Start everything
 
@@ -257,7 +257,15 @@ progress/           Running build log
 - This is a deception tool: **run it only on machines and networks you own or are authorised to use.**
 - Attacker input is never executed. The decoy container has no network, a read-only root and no capabilities.
 - Keep `.env` private. The Gemini key and `DASH_TOKEN` must never be committed. `.env` is git-ignored.
-- The default database password (`1234`) is for local development only. Change it before any shared or exposed deployment.
+- Set `POSTGRES_PASSWORD` and `APP_DB_PASSWORD` to two different random values (`openssl rand -hex 16`). Compose refuses to start if either is missing.
+- Responses carry a strict Content-Security-Policy (the one inline theme script is pinned by hash), Permissions-Policy, COOP and CORP. Cookies are HttpOnly and SameSite, and `Secure` over HTTPS (`COOKIE_SECURE=true`).
+- See [SECURITY.md](SECURITY.md) for the full list of design rules and how to report a problem.
+
+## Code quality
+
+- Backend: `ruff check .` (config in `pyproject.toml`: bugs, security, imports, simplifications). Frontend: `cd frontend && npm run lint`.
+- CI (`.github/workflows/ci.yml`) runs lint, `pip-audit` and `npm audit`, the unit tests, the no-exec check, the CSP hash check and a production build on every push and pull request.
+- Pure UI logic lives in `frontend/src/lib/` and is tested with plain Node (`node scripts/tests/ui_*.test.mjs`).
 
 ## Credits
 

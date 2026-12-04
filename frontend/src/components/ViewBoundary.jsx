@@ -22,7 +22,6 @@ export default class ViewBoundary extends React.Component {
 
   componentDidCatch(error) {
     // The message stays in the console for developers; nothing from the attacker's data is rendered unescaped.
-    // eslint-disable-next-line no-console
     console.error('view crashed:', error);
   }
 

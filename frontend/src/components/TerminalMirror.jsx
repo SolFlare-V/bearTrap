@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Terminal } from 'lucide-react';
+import { stripAnsi } from '@/lib/ansi.js';
 
 /**
  * Mirror of what the attacker sees in the fake terminal: each command they typed and the reply the trap gave.
@@ -38,11 +39,11 @@ export default function TerminalMirror({ events, session }) {
       <div className="min-h-[8rem] flex-1 overflow-y-auto px-3 py-2 font-mono text-[13.5px] leading-relaxed" role="log" aria-live="off" tabIndex={0}>
         {rows.length === 0 ? (
           <p className="font-sans text-[14px] text-cloud-3">
-            No shell commands yet. When an attacker opens the web terminal, their commands and the trap's replies appear here as they see them.
+            No shell commands yet. When an attacker opens the web terminal, their commands and the trap&apos;s replies appear here as they see them.
           </p>
         ) : (
           rows.map((ev) => {
-            const reply = String(ev.response ?? '').slice(0, MAX_REPLY);
+            const reply = stripAnsi(ev.response).slice(0, MAX_REPLY);
             return (
               <div key={ev.id} className="mb-2">
                 <p className="break-all text-hi">

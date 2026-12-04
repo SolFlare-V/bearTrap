@@ -20,11 +20,12 @@ import database
 import pipeline
 from config import load_settings
 from middleware import canaries, profiler, sysinfo
-from middleware.demo_runner import PERSONAS, DemoRunner, persona_catalog
+from middleware.demo_runner import DemoRunner
 from middleware.dungeon_master import DungeonMaster, attacker_key_for
 from middleware.llm_adapter import build_router
 from middleware.vaccinator import Vaccinator, build_iptables_snippet, is_allowlisted_ip
 from middleware.vfs import Seed
+from routes import demo as demo_routes
 from ws_manager import DashboardHub
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -121,10 +122,6 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=0, max_length=256)
 
 
-class DemoRunRequest(BaseModel):
-    persona: str = Field(..., min_length=1, max_length=20)
-
-
 class TokenLogin(BaseModel):
     token: str = Field(..., min_length=1, max_length=256)
 
@@ -186,6 +183,7 @@ async def auth_login(body: TokenLogin, request: Request) -> Response:
         max_age=settings.dash_cookie_ttl_s,
         httponly=True,
         samesite="strict",
+        secure=_cookie_secure(request),
         path="/",
     )
     return res
@@ -272,13 +270,21 @@ async def health() -> JSONResponse:
 # ---------------------------------------------------------------------------
 
 
-def _set_decoy_cookie(res: Response, session_id: str, *, authenticated: bool) -> None:
+def _cookie_secure(request: Request) -> bool:
+    """Secure flag for cookies: forced by COOKIE_SECURE, or automatic when the request came in over HTTPS."""
+    if settings.cookie_secure:
+        return True
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+
+
+def _set_decoy_cookie(res: Response, session_id: str, *, authenticated: bool, secure: bool = False) -> None:
     res.set_cookie(
         key=pipeline.DECOY_COOKIE_NAME,
         value=pipeline.sign_cookie(session_id, settings.cookie_secret, authenticated=authenticated),
         max_age=DECOY_COOKIE_MAX_AGE_S,
         httponly=True,
         samesite="lax",
+        secure=secure,
         path="/",
     )
 
@@ -469,7 +475,7 @@ async def portal_login(body: LoginRequest, request: Request) -> JSONResponse:
         )
     else:
         res = JSONResponse({"ok": True, "session_id": session["id"], "username": username_clean.strip()})
-    _set_decoy_cookie(res, session["id"], authenticated=accepted)
+    _set_decoy_cookie(res, session["id"], authenticated=accepted, secure=_cookie_secure(request))
     return res
 
 
@@ -687,7 +693,7 @@ async def create_terminal_session(request: Request) -> JSONResponse:
             await app.state.hub.broadcast("session_created", session["id"], session)
 
     res = JSONResponse({"session_id": session["id"]})
-    _set_decoy_cookie(res, session["id"], authenticated=authenticated)
+    _set_decoy_cookie(res, session["id"], authenticated=authenticated, secure=_cookie_secure(request))
     return res
 
 
@@ -1188,29 +1194,4 @@ async def ws_dashboard(websocket: WebSocket) -> None:
         await app.state.hub.disconnect(websocket)
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# Guided demo (defender dashboard). Runs one of three fixed scripted attackers against this engine's own trap routes.
-
-@app.get("/api/demo/personas", dependencies=[Depends(require_defender)])
-async def api_demo_personas() -> dict[str, Any]:
-    return {"personas": persona_catalog(), "status": app.state.demo.state.public()}
-
-
-@app.get("/api/demo/status", dependencies=[Depends(require_defender)])
-async def api_demo_status() -> dict[str, Any]:
-    return app.state.demo.state.public()
-
-
-@app.post("/api/demo/run", dependencies=[Depends(require_defender)])
-async def api_demo_run(body: DemoRunRequest) -> JSONResponse:
-    if body.persona not in PERSONAS:
-        raise HTTPException(status_code=400, detail="Unknown persona")
-    if not app.state.demo.start(body.persona):
-        return JSONResponse({"ok": False, "detail": "A demo is already running", **app.state.demo.state.public()}, status_code=409)
-    return JSONResponse({"ok": True, **app.state.demo.state.public()})
-
-
-@app.post("/api/demo/stop", dependencies=[Depends(require_defender)])
-async def api_demo_stop() -> dict[str, Any]:
-    await app.state.demo.stop()
-    return {"ok": True, **app.state.demo.state.public()}
+app.include_router(demo_routes.build_router(require_defender))

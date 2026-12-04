@@ -11,8 +11,8 @@ import time
 from typing import Any
 
 from . import sysinfo
-from .shellcore import (ADMIN_NOPASSWD_RULES, ADMIN_SUDO_PASSWORD, HOSTNAME, PATH_DIRS, SUDO_TTL_S, Result, ShellState,
-                        clip, sudo_rule_allows)
+from .shellcore import (ADMIN_NOPASSWD_RULES, ADMIN_SUDO_PASSWORD, HOSTNAME, SUDO_TTL_S, Result, ShellState,
+                        sudo_rule_allows)
 from .commands_fs import split_flags
 from .vfs import FsError, User
 

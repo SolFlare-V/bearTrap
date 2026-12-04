@@ -1,0 +1,52 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements.txt ruff pip-audit
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Dependency audit
+        run: pip-audit -r backend/requirements.txt
+      - name: No process-spawning calls in the engine
+        run: bash scripts/check_no_exec.sh
+      - name: Unit tests
+        working-directory: backend
+        run: |
+          for t in phase3_shell_unit phase3_ghost_unit phase3_llm_unit phase3_fs_seed_check phase4_unit; do
+            python ../scripts/tests/$t.py
+          done
+      - name: CSP hash matches the dashboard inline script
+        run: python scripts/tests/csp_hash_check.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run lint
+      - name: UI logic tests
+        working-directory: .
+        run: for t in scripts/tests/ui_*.test.mjs; do node "$t"; done
+      - run: npm run build

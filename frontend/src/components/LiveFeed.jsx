@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, FilterX } from 'lucide-react';
+import { stripAnsi } from '@/lib/ansi.js';
 
 // Each kind has a coloured marker AND a word, so colour is never the only signal.
 const KIND = {
@@ -30,12 +31,6 @@ function formatTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
   return d.toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function stripAnsi(text) {
-  return String(text)
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
 }
 
 function formatSnippet(text, max = 180) {
@@ -171,7 +166,7 @@ export default function LiveFeed({
                       type="button"
                       onClick={() => onSelectSession(ev.session_id)}
                       title="Show only this session"
-                      className="rounded font-board text-[14px] text-cloud underline decoration-deck-500 underline-offset-4 transition-colors hover:text-sig-amber hover:decoration-sig-amber"
+                      className="inline-flex min-h-[1.75rem] items-center rounded font-board text-[14px] text-cloud underline decoration-deck-500 underline-offset-4 transition-colors hover:text-sig-amber hover:decoration-sig-amber"
                     >
                       {ip}
                     </button>
@@ -197,7 +192,7 @@ export default function LiveFeed({
                         <button
                           type="button"
                           onClick={() => toggleExpand(ev.id)}
-                          className="mt-0.5 shrink-0 rounded text-cloud-3 hover:text-hi"
+                          className="-m-1 mt-0 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-cloud-3 hover:text-hi"
                           aria-label={isExpanded ? 'Collapse response' : 'Expand response'}
                           aria-expanded={isExpanded}
                         >

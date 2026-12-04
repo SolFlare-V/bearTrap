@@ -3,6 +3,27 @@ import FakeAdminLogin from '@/pages/FakeAdminLogin.jsx';
 import FakeInternalPortal from '@/pages/FakeInternalPortal.jsx';
 import FakeTerminal from '@/pages/FakeTerminal.jsx';
 
+/** First tab stop on every page: jumps keyboard and screen-reader users past the navigation to the main content. */
+function SkipLink() {
+  const go = (e) => {
+    e.preventDefault();
+    const main = document.querySelector('main');
+    if (main) {
+      main.setAttribute('tabindex', '-1');
+      main.focus();
+    }
+  };
+  return (
+    <a
+      href="#main"
+      onClick={go}
+      className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-pine-800 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+    >
+      Skip to main content
+    </a>
+  );
+}
+
 const KNOWN_PATHS = new Set(['/', '/admin', '/login', '/index.html', '/terminal']);
 
 function NotFound({ onHome }) {
@@ -108,12 +129,21 @@ export default function PortalApp() {
     );
   }
 
-  if (!KNOWN_PATHS.has(route.path)) return <NotFound onHome={() => navigate('/admin')} />;
+  if (!KNOWN_PATHS.has(route.path)) {
+    return (
+      <>
+        <SkipLink />
+        <NotFound onHome={() => navigate('/admin')} />
+      </>
+    );
+  }
 
   if (checkingSession) return <SessionSkeleton />;
 
   if (portalSession) {
     return (
+      <>
+      <SkipLink />
       <FakeInternalPortal
         sessionId={portalSession.sessionId}
         username={portalSession.username}
@@ -123,8 +153,14 @@ export default function PortalApp() {
         }
         onSignOut={handleSignOut}
       />
+      </>
     );
   }
 
-  return <FakeAdminLogin onLoginSuccess={handleLoginSuccess} />;
+  return (
+    <>
+      <SkipLink />
+      <FakeAdminLogin onLoginSuccess={handleLoginSuccess} />
+    </>
+  );
 }
