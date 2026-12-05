@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Play, Square } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Play, RotateCcw, Square } from 'lucide-react';
 
 /**
  * Guided demo: pick a scripted attacker and watch it walk through the trap while the dashboard reacts.
@@ -95,6 +95,18 @@ export default function DemoTour({ onSelectSession, onUnauthorized }) {
     }
   };
 
+  const reset = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await call('/api/demo/reset', { method: 'POST' });
+      window.location.reload();
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  };
+
   const stop = async () => {
     setBusy(true);
     try {
@@ -172,6 +184,18 @@ export default function DemoTour({ onSelectSession, onUnauthorized }) {
           >
             <Play className="h-4 w-4" aria-hidden="true" />
             {finished ? 'Run again' : 'Start demo'}
+          </button>
+        )}
+        {!running && (
+          <button
+            type="button"
+            onClick={reset}
+            disabled={busy}
+            className="inline-flex items-center gap-2 rounded border border-deck-500 px-3.5 py-1.5 text-[14.5px] font-semibold text-cloud transition-colors hover:bg-deck-700 disabled:opacity-50"
+            title="Removes sessions from the demo's documentation-range addresses, their rules, and the defence audit log"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            Clear demo data
           </button>
         )}
         {status && (running || finished) && (

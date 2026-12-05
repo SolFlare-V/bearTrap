@@ -4,6 +4,9 @@
 
 const PRIVATE = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|fc|fd)/i;
 
+// Addresses reserved for documentation (RFC 5737): only the guided demo uses them, so anything from them is simulated.
+export const isSimulatedIp = (ip) => /^(192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)/.test(String(ip || ''));
+
 export const isPrivateIp = (ip) => !ip || PRIVATE.test(String(ip));
 
 const KIND_NAME = { FILE: 'bait file', URL: 'bait link', CREDENTIAL: 'planted credential' };
@@ -19,7 +22,9 @@ export function provenance(session, canaries = [], events = []) {
   const origin = [];
   if (s.ip) {
     origin.push(
-      isPrivateIp(s.ip)
+      isSimulatedIp(s.ip)
+        ? `Connected from ${s.ip}, a documentation address used only by the guided demo: this session is simulated.`
+        : isPrivateIp(s.ip)
         ? `Connected from ${s.ip}, a private or local address (a demo or internal source).`
         : `Connected from ${s.ip}. This is the address the request came from, not proof of who sent it.`,
     );

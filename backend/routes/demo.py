@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import database
 from middleware.demo_runner import PERSONAS, persona_catalog
 
 
@@ -44,5 +45,17 @@ def build_router(require_defender: Callable[..., None]) -> APIRouter:
     async def stop(request: Request) -> dict[str, Any]:
         await request.app.state.demo.stop()
         return {"ok": True, **request.app.state.demo.state.public()}
+
+    @router.post("/reset")
+    async def reset(request: Request) -> JSONResponse:
+        """Clear the simulated data so the next run starts clean. Refused while a demo is running."""
+        app = request.app
+        if app.state.demo.state.public().get("running"):
+            return JSONResponse({"ok": False, "detail": "Stop the demo first"}, status_code=409)
+        counts = await database.reset_demo_data(app.state.pool)
+        remaining = await database.list_applied_rules(app.state.pool)
+        ok, message = await app.state.vaccinator.apply_ruleset(remaining)
+        await app.state.hub.broadcast("demo_reset", "", counts)
+        return JSONResponse({"ok": True, "gateway_ok": ok, "gateway": message, **counts})
 
     return router

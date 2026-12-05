@@ -1,5 +1,6 @@
 import React from 'react';
 import { DepthGauge } from '@/components/DepthGauge.jsx';
+import { isSimulatedIp } from '@/lib/provenance.js';
 
 // Bots use violet so red stays reserved for blocked sessions and canary hits.
 const ACTOR = {
@@ -57,6 +58,9 @@ export default function SessionStrip({ session, selected, cocked, onSelect, age 
             {session.visits > 1 && <span className="font-semibold text-hi">, visit {session.visits}</span>}
           </span>
           <span className="mt-1 flex flex-wrap gap-1.5">
+            {isSimulatedIp(session.ip) && (
+              <span className="inline-block rounded-sm bg-deck-600 px-1.5 py-px text-[13px] font-bold leading-snug text-cloud">Simulated</span>
+            )}
             {cocked && (
               <span className="inline-block rounded-sm bg-fill-amber px-1.5 py-px text-[13px] font-bold leading-snug text-strip-ink">
                 New activity

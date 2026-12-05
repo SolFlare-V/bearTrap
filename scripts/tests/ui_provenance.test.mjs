@@ -1,6 +1,6 @@
 // Plain Node test for frontend/src/lib/provenance.js:  node scripts/tests/ui_provenance.test.mjs
 import assert from 'node:assert/strict';
-import { provenance, isPrivateIp } from '../../frontend/src/lib/provenance.js';
+import { provenance, isPrivateIp, isSimulatedIp } from '../../frontend/src/lib/provenance.js';
 
 let pass = 0;
 let fail = 0;
@@ -16,6 +16,13 @@ t('public address is not called proof of identity', () => {
   const p = provenance({ ip: '93.184.216.34', actor: 'AUTOMATED_BOT' });
   assert.match(p.origin[0], /not proof of who sent it/);
   assert.ok(p.origin.some((l) => /script/.test(l)));
+});
+t('documentation-range addresses are labelled simulated', () => {
+  for (const ip of ['192.0.2.77', '198.51.100.23', '203.0.113.58']) {
+    assert.equal(isSimulatedIp(ip), true);
+    assert.match(provenance({ ip }).origin[0], /simulated/);
+  }
+  assert.equal(isSimulatedIp('93.184.216.34'), false);
 });
 t('private address is labelled as local or demo', () => {
   assert.match(provenance({ ip: '10.0.0.5' }).origin[0], /private or local/);

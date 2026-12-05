@@ -205,6 +205,14 @@ async def main() -> int:
         await pool.execute("DELETE FROM canaries WHERE session_id = ANY($1::uuid[])", [bot_sid, hum_sid])
         await pool.execute("DELETE FROM sessions WHERE id = ANY($1::uuid[])", [bot_sid, hum_sid])
         await pool.execute("UPDATE canaries SET triggered = FALSE, hit_count = 0, hit_ip = NULL, hit_ua = NULL, hit_at = NULL WHERE session_id IS NULL")
+        # Demo reset: simulated (documentation-range) sessions go, real ones stay
+        await pool.execute("INSERT INTO sessions (ip, surface) VALUES ('203.0.113.99', 'TERMINAL')")
+        real = await pool.fetchval("SELECT COUNT(*) FROM sessions WHERE ip NOT LIKE '203.0.113.%' AND ip NOT LIKE '198.51.100.%' AND ip NOT LIKE '192.0.2.%'")
+        r_reset = await dash.post(f"{DASH}/api/demo/reset", headers=LOCAL)
+        check(r_reset.status_code == 200 and r_reset.json().get("ok"), f"POST /api/demo/reset ok ({r_reset.status_code})")
+        left = await pool.fetchval("SELECT COUNT(*) FROM sessions WHERE ip = '203.0.113.99'")
+        real_after = await pool.fetchval("SELECT COUNT(*) FROM sessions WHERE ip NOT LIKE '203.0.113.%' AND ip NOT LIKE '198.51.100.%' AND ip NOT LIKE '192.0.2.%'")
+        check(left == 0 and real_after == real, "reset removes simulated sessions and leaves real ones")
     finally:
         pump_task.cancel()
         await dash_ws.close()

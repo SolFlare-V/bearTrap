@@ -585,6 +585,31 @@ async def trigger_credential_canary(
     return _serialize_row(row) if row else None
 
 
+# Addresses reserved for documentation (RFC 5737). Only the guided demo uses them, so data from them is simulated.
+DEMO_IP_PREFIXES = ("192.0.2.", "198.51.100.", "203.0.113.")
+
+
+async def reset_demo_data(pool: asyncpg.Pool) -> dict[str, int]:
+    """Remove everything the guided demo created: its sessions (and their events, milestones, canaries, rules, worlds)
+    and the defence audit log. Real visitors are never touched: only documentation-range addresses count as demo."""
+    like = [p + "%" for p in DEMO_IP_PREFIXES]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            sessions = await conn.fetch("SELECT id, attacker_key FROM sessions WHERE ip LIKE ANY($1::text[])", like)
+            ids = [r["id"] for r in sessions]
+            keys = [r["attacker_key"] for r in sessions if r["attacker_key"]]
+            rules = await conn.fetchval("WITH d AS (DELETE FROM rules WHERE session_id = ANY($1::uuid[]) RETURNING 1) SELECT COUNT(*) FROM d", ids)
+            await conn.execute("DELETE FROM canaries WHERE session_id = ANY($1::uuid[])", ids)
+            await conn.execute("DELETE FROM sessions WHERE id = ANY($1::uuid[])", ids)
+            if keys:
+                await conn.execute(
+                    "DELETE FROM world_state w WHERE w.attacker_key = ANY($1::text[]) "
+                    "AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.attacker_key = w.attacker_key)", keys)
+            audit = await conn.fetchval("WITH d AS (DELETE FROM defense_audit RETURNING 1) SELECT COUNT(*) FROM d")
+            await conn.execute("UPDATE canaries SET triggered = FALSE, hit_count = 0, hit_ip = NULL, hit_ua = NULL, hit_at = NULL WHERE session_id IS NULL")
+    return {"sessions": len(ids), "rules": int(rules or 0), "audit": int(audit or 0)}
+
+
 async def list_burned_credentials(pool: asyncpg.Pool) -> list[dict[str, Any]]:
     """Honeytoken credentials an attacker actually used (the secrets are the trap's own fake values)."""
     rows = await pool.fetch(
