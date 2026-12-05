@@ -18,6 +18,10 @@ watched live by the defender. **Nothing the attacker types is ever executed**: t
 | **Bait chain** | `.env.bak` (root only) → `sudo -l` → `sudo cat` → database credentials → a fake `psql` session → root via password reuse. |
 | **Ghost Admin** | A hardened decoy container with **no network** writes believable logs and process lists into a read-only volume. |
 | **Live defender dashboard** | A separate dashboard (localhost only, token login) shows sessions and every command as it happens. |
+| **Defender Overview** | A mission-control tab: threat level with a one-line reason, four headline numbers (live attackers, time wasted, commands wasted, blocks), a live attack map that shows how far each attacker has got along the bait chain, and the latest activity. |
+| **Session story** | One sentence per attacker: what they seem to want (recon, credential theft, foothold), a 0-100 risk score, and the likely next step. Built only from events the dashboard already holds. |
+| **Terminal mirror and vaccination timeline** | The defender sees exactly what the attacker sees in the fake terminal, and each drafted Nginx rule shows detected, drafted, approved and enforced. |
+| **Guided demo** | Three scripted attackers (bot, human, scanner) run against the trap from documentation-range IPs so the whole flow can be shown on demand. Nothing is executed and only a signed-in defender can start it. |
 | **Safe by design** | Decoy container: no network, read-only filesystem, no capabilities. Database not published. Per-IP rate limits and security headers on the gateway. |
 
 ### Status
@@ -30,6 +34,7 @@ watched live by the defender. **Nothing the attacker types is ever executed**: t
 | 4 Intelligence and defence | Attacker profiling, MITRE mapping, canaries, Nginx "vaccination" rules | Done |
 | 5 Dashboard polish | Dossier, replay, vaccine panel, canary alerts, metrics, defender actions | Done |
 | 6 Hardening and demo | Attacker simulator (`tools/attacker_sim.py`), verification suites, final checks | Done |
+| 7 Defender experience and hardening | Overview and attack map, session story, terminal mirror, guided demo, accessibility pass, CSP and cookie hardening, lint and CI | Done |
 
 Full plan: [docs/FINAL_PLAN.md](docs/FINAL_PLAN.md) · Build log: [progress/progress.md](progress/progress.md)
 
