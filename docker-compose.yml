@@ -1,7 +1,7 @@
 name: beartrap
 
 # Networks
-#   edge        : Nginx <-> backend, has outbound internet (backend needs it for the Gemini API)
+#   edge        : Nginx <-> backend, has outbound internet
 #   backend_net : backend <-> postgres, INTERNAL (no internet)
 # The decoy container ("the fake room") is on NO network (network_mode: none). It exchanges data with the
 # engine only through the read-only ghost_data volume, so a compromised decoy cannot reach the engine,
@@ -12,7 +12,7 @@ networks:
     internal: true
 
 volumes:
-  ollama_models:   # llama3.2:3b weights (pulled once by ollama-init)
+  ollama_models:   # llama3.2:1b weights (pulled once by ollama-init)
   pgdata:
   ghost_data:      # decoy writes (rw), backend reads (ro)
   vaccine_live:    # live auto_vaccine.conf: reloader writes (rw), nginx reads (ro)
@@ -70,7 +70,7 @@ services:
     restart: unless-stopped
 
   # One-shot: downloads the model on first run (a no-op afterwards). The engine does not wait for it:
-  # until the model exists, the engine answers through the Gemini fallback.
+  # until the model exists, unknown commands get a plain shell error.
   ollama-init:
     image: ollama/ollama:latest
     depends_on:
@@ -79,7 +79,7 @@ services:
     environment:
       OLLAMA_HOST: http://ollama:11434
     entrypoint: ["/bin/sh", "-c"]
-    command: ["ollama pull ${OLLAMA_MODEL:-llama3.2:3b}"]
+    command: ["ollama pull ${OLLAMA_MODEL:-llama3.2:1b}"]
     networks: [edge]
     security_opt: ["no-new-privileges:true"]
     restart: "no"
@@ -172,13 +172,10 @@ services:
       GHOST_DIR: /ghost
       EXCHANGE_DIR: /exchange
       LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
-      LLM_FALLBACK: ${LLM_FALLBACK:-gemini}
+      LLM_FALLBACK: ${LLM_FALLBACK:-none}
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
-      OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-6}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
-      GEMINI_TIMEOUT_S: ${GEMINI_TIMEOUT_S:-7}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}
+      OLLAMA_TIMEOUT_S: ${OLLAMA_TIMEOUT_S:-15}
       LLM_CALLS_PER_SESSION: ${LLM_CALLS_PER_SESSION:-40}
       LLM_PER_IP_PER_MIN: ${LLM_PER_IP_PER_MIN:-20}
       LLM_GLOBAL_PER_MIN: ${LLM_GLOBAL_PER_MIN:-120}

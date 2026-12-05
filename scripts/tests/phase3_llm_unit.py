@@ -69,7 +69,7 @@ async def test_ollama():
             seen["url"] = str(req.url)
             return httpx.Response(200, json={"message": {"role": "assistant", "content": "hello"}})
         if req.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": "llama3.2:3b"}]})
+            return httpx.Response(200, json={"models": [{"name": "llama3.2:1b"}]})
         return httpx.Response(404)
 
     a = L.OllamaAdapter("http://o:11434/", client=client(h))
@@ -77,7 +77,7 @@ async def test_ollama():
     b = seen["body"]
     check("ollama parse", out == "hello")
     check("ollama url", seen["url"] == "http://o:11434/api/chat", seen["url"])
-    check("ollama body", b["model"] == "llama3.2:3b" and b["stream"] is False and b["keep_alive"] == "24h"
+    check("ollama body", b["model"] == "llama3.2:1b" and b["stream"] is False and b["keep_alive"] == "24h"
           and b["options"] == {"temperature": 0.1, "num_predict": 50, "num_ctx": 2048}
           and b["messages"] == [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}])
     check("ollama is_up", await a.is_up() is True)
@@ -86,7 +86,7 @@ async def test_ollama():
 
     def h2(req):
         if req.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": "llama3.2:3b:latest"}]})
+            return httpx.Response(200, json={"models": [{"name": "llama3.2:1b:latest"}]})
         return httpx.Response(404, json={"error": "model not found"})
     a2 = L.OllamaAdapter("http://o", client=client(h2))
     check("ollama latest suffix match", await a2.is_up() is True)

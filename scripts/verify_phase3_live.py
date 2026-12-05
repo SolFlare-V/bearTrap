@@ -1,5 +1,5 @@
 """Phase 3 live checks. Runs INSIDE the backend container (see verify_phase3.sh): drives the real terminal through
-Nginx, reads the real database, and makes REAL calls to Gemini and to the local Ollama model.
+Nginx, reads the real database, and makes REAL calls to the local Ollama model.
 """
 import asyncio
 import json
@@ -100,49 +100,32 @@ async def main():
     h = (await dash.get(f"{DASH}/api/health", headers=LOCAL)).json()
     llm = h.get("llm", {})
     check(h.get("status") == "ok", "engine health ok", h.get("status"))
-    check(llm.get("provider") == "ollama" and llm.get("fallback") == "gemini", "primary = ollama, fallback = gemini", llm.get("provider"))
-    fb = llm.get("status", {}).get("fallback")  # optional: absent when no Gemini key is configured
-    check(fb is None or fb.get("model") == "gemini-3.1-flash-lite", "fallback (if configured) is gemini-3.1-flash-lite")
-    check(llm.get("status", {}).get("primary", {}).get("model") == "llama3.2:3b", "primary model is llama3.2:3b")
-    check("AQ." not in json.dumps(h), "the API key never appears in the health output")
+    check(llm.get("provider") == "ollama" and llm.get("fallback") in (None, "none"), "primary = ollama, no cloud fallback", str(llm.get("fallback")))
+    check(llm.get("status", {}).get("primary", {}).get("model") == "llama3.2:1b", "primary model is llama3.2:1b")
+    check(llm.get("fallback") in (None, "none"), "no cloud model is configured")
 
     # ------------------------------------------------------------------ real LLM calls
     print("== 2. Real LLM calls")
-    from middleware.llm_adapter import GeminiAdapter, OllamaAdapter, build_router
-    gem = GeminiAdapter(os.environ["GEMINI_API_KEY"], os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), 20)
-    t0 = time.monotonic()
-    try:
-        out = await gem.generate("You are a Linux shell. Output only what the command prints.", "cat /etc/hostname", max_tokens=40)
-        check("prod" in out.lower() or len(out.strip()) > 0, f"Gemini ({gem.model}) answered in {time.monotonic() - t0:.1f}s: {out.strip()[:50]!r}")
-    except Exception as exc:
-        check(False, "Gemini real request", f"{type(exc).__name__}: {exc}")
-    await gem.aclose()
-
-    oll = OllamaAdapter(os.environ["OLLAMA_URL"], os.environ.get("OLLAMA_MODEL", "llama3.2:3b"), 60)
+    from middleware.llm_adapter import OllamaAdapter, build_router
+    oll = OllamaAdapter(os.environ["OLLAMA_URL"], os.environ.get("OLLAMA_MODEL", "llama3.2:1b"), 120)
     up = await oll.is_up()
-    check(up, "Ollama is up and llama3.2:3b is present", "run: docker compose logs ollama-init")
+    check(up, "Ollama is up and llama3.2:1b is present", "run: docker compose logs ollama-init")
     if up:
         t0 = time.monotonic()
         try:
             out = await oll.generate("You are a Linux shell. Output only what the command prints.", "uname -r", max_tokens=30)
-            check(len(out.strip()) > 0, f"Ollama (llama3.2:3b) answered in {time.monotonic() - t0:.1f}s: {out.strip()[:50]!r}")
+            check(len(out.strip()) > 0, f"Ollama (llama3.2:1b) answered in {time.monotonic() - t0:.1f}s: {out.strip()[:50]!r}")
         except Exception as exc:
             check(False, "Ollama real request", f"{type(exc).__name__}: {exc}")
     await oll.aclose()
 
-    router = build_router(provider="ollama", fallback="gemini", ollama_url="http://127.0.0.1:9", ollama_model="llama3.2:3b",
-                          gemini_api_key=os.environ["GEMINI_API_KEY"], gemini_model="gemini-3.1-flash-lite",
-                          ollama_timeout_s=3, gemini_timeout_s=20)
-    res, last = None, None
-    for attempt in range(2):  # one retry: the Gemini API itself occasionally stalls (seen in benchmarks), not our code
-        try:
-            res = await router.generate("You are a Linux shell. Output only what the command prints.", "whoami", max_tokens=20)
-            break
-        except Exception as exc:
-            last = f"{type(exc).__name__}: {exc}"
-            print(f"  note: attempt {attempt + 1} failed ({last})")
-    check(res is not None and res.provider == "gemini" and res.fallback_used,
-          f"dead Ollama -> automatic Gemini fallback ({res.latency_ms if res else '-'} ms)", last)
+    router = build_router(provider="ollama", fallback="none", ollama_url="http://127.0.0.1:9", ollama_model="llama3.2:1b",
+                          gemini_api_key="", gemini_model="", ollama_timeout_s=3, gemini_timeout_s=3)
+    try:
+        await router.generate("You are a Linux shell. Output only what the command prints.", "whoami", max_tokens=20)
+        check(False, "with the model unreachable the router reports it is unavailable")
+    except Exception as exc:
+        check(type(exc).__name__ == "LLMUnavailable", f"with the model unreachable the router raises LLMUnavailable ({type(exc).__name__})")
     await router.aclose()
 
     # ------------------------------------------------------------------ the terminal

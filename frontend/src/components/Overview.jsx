@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import RealityGauge from '@/components/RealityGauge.jsx';
 import { AlertTriangle, Eye, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { formatDwell } from '@/lib/trapStats.js';
 import DemoTour from '@/components/DemoTour.jsx';
@@ -357,6 +358,8 @@ export default function Overview({ sessions, metrics, milestones, events, canary
           note={k.pending > 0 ? `${k.pending} ${k.pending === 1 ? 'rule is' : 'rules are'} waiting for approval` : null}
         />
       </div>
+
+ <RealityGauge onUnauthorized={onUnauthorized} />
 
       <section aria-label="Live attack map" className="mt-6 rounded-[8px] border border-deck-600 bg-deck-800 px-5 py-4">
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4">

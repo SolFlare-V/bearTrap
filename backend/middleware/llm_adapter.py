@@ -83,13 +83,13 @@ class _HttpAdapter(LLMAdapter):
 class OllamaAdapter(_HttpAdapter):
     name = "ollama"
 
-    def __init__(self, base_url: str, model: str = "llama3.2:3b", timeout_s: float = 12.0,
+    def __init__(self, base_url: str, model: str = "llama3.2:1b", timeout_s: float = 12.0,
                  *, client: httpx.AsyncClient | None = None) -> None:
         super().__init__(timeout_s, client)
         self.base_url = base_url.rstrip("/")
         self.model = model
 
-    async def _chat(self, system: str, prompt: str, max_tokens: int, temperature: float) -> str:
+    async def _chat(self, system: str, prompt: str, max_tokens: int, temperature: float, *, timeout_s: float | None = None) -> str:
         body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system},
@@ -100,7 +100,7 @@ class OllamaAdapter(_HttpAdapter):
         }
         try:
             resp = await self._http().post(f"{self.base_url}/api/chat", json=body,
-                                           timeout=self.timeout_s)
+                                           timeout=timeout_s or self.timeout_s)
         except httpx.TimeoutException as exc:
             raise AdapterError("timeout") from exc
         except httpx.HTTPError as exc:
@@ -133,7 +133,7 @@ class OllamaAdapter(_HttpAdapter):
 
     async def warmup(self) -> None:
         try:
-            await asyncio.wait_for(self._chat("", "hi", 1, 0.0), self.timeout_s + 1)
+            await asyncio.wait_for(self._chat("", "hi", 1, 0.0, timeout_s=180.0), 185.0)  # the first load of the model is slow on a CPU
             log.info("ollama warmup ok model=%s", self.model)
         except Exception as exc:  # noqa: BLE001
             log.warning("ollama warmup failed model=%s kind=%s", self.model,

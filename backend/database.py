@@ -921,7 +921,26 @@ async def get_metrics(pool: asyncpg.Pool) -> dict[str, Any]:
     mitre_pct = round(100.0 * int(e_row["mitre_tagged"] or 0) / attacker_events, 1) if attacker_events else 0.0
     shell_cmds = int(e_row["shell_cmds"] or 0)
     cache_hit_pct = round(100.0 * int(e_row["shell_cache"] or 0) / shell_cmds, 1) if shell_cmds else 0.0
+    secs = await pool.fetchval(
+        """
+        SELECT COALESCE(SUM(LEAST(GREATEST(EXTRACT(EPOCH FROM (COALESCE(ended_at, last_active_at) - started_at)), 0), 7200)), 0)::float
+        FROM sessions WHERE NOT (ip LIKE ANY($1::text[]))
+        """,
+        [p + "%" for p in DEMO_IP_PREFIXES],
+    )
+    minutes = round(float(secs or 0) / 60.0, 1)
+    low_rate, high_rate = 50.0, 150.0
     return {
+        "effort": {
+            "attacker_minutes": minutes,
+            "est_cost_usd_low": round(minutes / 60.0 * low_rate, 2),
+            "est_cost_usd_high": round(minutes / 60.0 * high_rate, 2),
+            "assumptions": [
+                f"Attacker time is valued at ${low_rate:.0f} to ${high_rate:.0f} per hour (an assumption, not a measurement).",
+                "Minutes are session start to last activity, each session capped at 2 hours; guided-demo sessions are excluded.",
+                "This is time spent on the decoy, not a loss estimate for a real system.",
+            ],
+        },
         "sessions": dict(s_row),
         "events": {
             **dict(e_row),

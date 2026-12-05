@@ -7,7 +7,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 import database
@@ -44,5 +45,21 @@ def build_router(require_defender: Callable[..., None]) -> APIRouter:
         rules = await database.list_rules(pool, limit=300)
         burned = await database.list_burned_credentials(pool)
         return defense_bundle.build(rules, burned)
+
+    @router.get("/export/stix")
+    async def export_stix(request: Request) -> Response:
+        """STIX 2.1 bundle: indicators for applied rules and block-candidate addresses."""
+        pool = request.app.state.pool
+        text = defense_bundle.stix_text(await database.list_rules(pool, limit=300), await database.list_burned_credentials(pool))
+        return Response(text, media_type="application/json")
+
+    @router.get("/export/csv")
+    async def export_csv(request: Request) -> PlainTextResponse:
+        return PlainTextResponse(defense_bundle.csv_text(await database.list_rules(request.app.state.pool, limit=300)))
+
+    @router.get("/export/ratelimit")
+    async def export_ratelimit() -> PlainTextResponse:
+        """Nginx login rate-limit snippet for a person to review."""
+        return PlainTextResponse(defense_bundle.rate_limit_text())
 
     return router

@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildAttackPath } from '@/lib/attackPath.js';
+import { originChainIds, originSteps, originText } from '@/lib/demoInsights.js';
 
 /**
  * The attacker's route through the fake world, hand-drawn as responsive SVG (no libraries).
@@ -166,7 +167,7 @@ function nodeAria(node, furthest) {
   return bits.join(' ');
 }
 
-function GraphNode({ node, x, y, w, h, selected, focused, furthest, onSelect, onFocus, onBlur }) {
+function GraphNode({ node, x, y, w, h, selected, focused, furthest, traced, lightDelay, onSelect, onFocus, onBlur }) {
   const reached = node.reached;
   const ink = reached ? c('deck-800') : c('cloud-2');
   const subInk = reached ? c('deck-800') : c('cloud-3');
@@ -203,6 +204,8 @@ function GraphNode({ node, x, y, w, h, selected, focused, furthest, onSelect, on
       style={{ cursor: 'pointer', outline: 'none' }}
       data-node={node.id}
     >
+      {traced && <rect x="-8" y="-8" width={w + 16} height={h + 16} rx="10" fill="none" stroke={c('hi')} strokeWidth="3" strokeDasharray="7 4" aria-hidden="true" />}
+      <g className={node.reached && lightDelay != null ? 'bt-route-light motion-reduce:animate-none' : undefined} style={lightDelay != null ? { animationDelay: `${lightDelay}ms` } : undefined}>
       {focused && <rect x="-9" y="-9" width={w + 18} height={h + 18} rx="11" fill="none" stroke={c('hi')} strokeWidth="3" />}
       {selected && <rect x="-5" y="-5" width={w + 10} height={h + 10} rx="9" fill="none" stroke={c('sig-human')} strokeWidth="2.5" />}
       <rect
@@ -233,11 +236,12 @@ function GraphNode({ node, x, y, w, h, selected, focused, furthest, onSelect, on
       {bottomChips[1] && (
         <Chip x={w + 6} y={h - 11} text={bottomChips[1].text} color={bottomChips[1].color} icon={bottomChips[1].icon} anchorRight />
       )}
+      </g>
     </g>
   );
 }
 
-export default function AttackGraph({ session, milestones, events, canaries, rules, selectedNodeId, onSelectNode }) {
+export default function AttackGraph({ session, milestones, events, canaries, rules, selectedNodeId, onSelectNode, provenanceChain }) {
   const wrapRef = useRef(null);
   const [wide, setWide] = useState(true);
   const [focusedId, setFocusedId] = useState(null);
@@ -259,7 +263,33 @@ export default function AttackGraph({ session, milestones, events, canaries, rul
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => setFocusedId(null), [session?.id]);
+  const [traceTarget, setTraceTarget] = useState(null);
+  useEffect(() => {
+    setFocusedId(null);
+    setTraceTarget(null);
+  }, [session?.id]);
+
+  // The final target is the furthest reached node; clicking it lights the chain back to the entry.
+  const targetId = path.furthestNode?.id ?? null;
+  const chainIds = useMemo(
+    () => (traceTarget ? originChainIds(path.nodes, path.edges, traceTarget) : []),
+    [path, traceTarget],
+  );
+  const traceText = useMemo(
+    () => (traceTarget ? originText(originSteps(provenanceChain, path.nodes, chainIds)) : ''),
+    [traceTarget, provenanceChain, path, chainIds],
+  );
+  const chainSet = useMemo(() => new Set(chainIds), [chainIds]);
+  const chainEdgeIds = useMemo(() => {
+    const ids = new Set();
+    for (let i = 1; i < chainIds.length; i++) ids.add(`${chainIds[i - 1]}>${chainIds[i]}`);
+    return ids;
+  }, [chainIds]);
+  const routeOrder = useMemo(() => {
+    const m = {};
+    path.nodes.filter((n) => n.reached).sort((a, b) => a.order - b.order).forEach((n, i) => { m[n.id] = i; });
+    return m;
+  }, [path]);
 
   const layout = wide ? WIDE : TALL;
   const edgesSorted = [...path.edges].sort((a, b) => Number(a.active) - Number(b.active)); // active drawn last, on top
@@ -269,6 +299,7 @@ export default function AttackGraph({ session, milestones, events, canaries, rul
   return (
     <div ref={wrapRef} className="w-full min-w-0">
       <svg
+        key={session?.id ?? 'none'}
         viewBox={`0 0 ${layout.w} ${layout.h}`}
         role="group"
         aria-label={`Attack path: ${path.totals.reached} of ${path.totals.nodes} steps reached`}
@@ -309,7 +340,7 @@ export default function AttackGraph({ session, milestones, events, canaries, rul
               key={e.id}
               d={edgePath(layout, !wide, e)}
               stroke={e.active ? c('sig-amber') : c('cloud-3')}
-              strokeWidth={e.active ? 2.75 : 1.75}
+              strokeWidth={chainEdgeIds.has(e.id) ? 4.5 : e.active ? 2.75 : 1.75}
               strokeDasharray={e.active ? undefined : '6 5'}
               strokeLinecap="round"
               markerEnd={`url(#${e.active ? arrowOn : arrowOff})`}
@@ -330,7 +361,12 @@ export default function AttackGraph({ session, milestones, events, canaries, rul
               selected={selectedNodeId === n.id}
               focused={focusedId === n.id}
               furthest={path.furthestNode?.id === n.id}
-              onSelect={() => onSelectNode?.(n.id)}
+              traced={chainSet.has(n.id)}
+              lightDelay={routeOrder[n.id] != null ? routeOrder[n.id] * 140 : null}
+              onSelect={() => {
+                onSelectNode?.(n.id);
+                setTraceTarget((cur) => (n.id === targetId && cur !== n.id ? n.id : null));
+              }}
               onFocus={(e) => {
                 let visible = true;
                 try { visible = e.currentTarget.matches(':focus-visible'); } catch { /* old browser: always show */ }
@@ -341,6 +377,12 @@ export default function AttackGraph({ session, milestones, events, canaries, rul
           );
         })}
       </svg>
+      {targetId && (
+        <p className="mt-2 text-[13.5px] text-cloud-3">
+          {traceTarget ? 'Origin trace is on. Select the final target again to clear it.' : 'Select the final target (marked FURTHEST) to trace it back to the entry.'}
+        </p>
+      )}
+      <p role="status" className={traceText ? 'mt-1 text-[14.5px] text-cloud' : 'sr-only'}>{traceText}</p>
     </div>
   );
 }

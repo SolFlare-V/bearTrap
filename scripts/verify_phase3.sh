@@ -19,6 +19,8 @@ run_unit "Model guards: red team, scrubber, output guard, budget"  scripts/tests
 run_unit "Seeded SQL engine: data consistency, queries, errors"  scripts/tests/sqlengine_unit.py
 run_unit "Auto-vaccination: guardrails, apply, expire, pause"  scripts/tests/autovax_unit.py
 run_unit "Defence bundle: Nginx, Sigma, watchlist, checklist"  scripts/tests/defense_bundle_unit.py
+run_unit "Reality self-test and paced bait"  scripts/tests/reality_unit.py
+run_unit "Intent, honeytoken decode, fingerprint, provenance"  scripts/tests/intent_unit.py
 
 echo "== Live tests (real terminal, real DB, real Gemini + Ollama)"
 docker compose exec -T backend python - < scripts/verify_phase3_live.py || rc=1

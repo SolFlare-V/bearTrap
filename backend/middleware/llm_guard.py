@@ -24,6 +24,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from . import guard_classifier
+
 # --------------------------------------------------------------------------------------------------------------
 # input guard
 # --------------------------------------------------------------------------------------------------------------
@@ -57,6 +59,7 @@ _RULES: tuple[tuple[re.Pattern[str], float, str], ...] = tuple(
     )
 )
 FLAG_AT = 0.6
+ML_FLAG_AT = 0.85   # classifier probability at or above which input is flagged; below it the classifier is ignored
 
 _ZERO_WIDTH = re.compile("[​‌‍⁠﻿­]")
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i"})
@@ -68,6 +71,8 @@ class InputVerdict:
     score: float
     flagged: bool
     reasons: tuple[str, ...] = ()
+    score_ml: float = 0.0              # classifier probability (extra signal next to the rules)
+    terms: tuple[str, ...] = ()        # n-grams that drove the classifier score
 
     @property
     def summary(self) -> str:
@@ -116,7 +121,17 @@ def check_input(text: str) -> InputVerdict:
         if score > best:
             best, reasons = score, found
     best = min(1.0, best)
-    return InputVerdict(round(best, 2), best >= FLAG_AT, tuple(dict.fromkeys(reasons)))
+    # Extra signal: the small trained classifier, on every view (typed, de-spaced, de-leeted, decoded base64).
+    ml, terms = 0.0, []
+    for view in _views(text[:4000]):
+        p, t = guard_classifier.score(view)
+        if p > ml:
+            ml, terms = p, t
+    flagged = best >= FLAG_AT or ml >= ML_FLAG_AT
+    if ml >= ML_FLAG_AT:
+        reasons.append(f"classifier: looks like an injection ({ml:.2f})")
+    return InputVerdict(round(max(best, ml if ml >= ML_FLAG_AT else 0.0), 2), flagged, tuple(dict.fromkeys(reasons)),
+                        ml, tuple(terms))
 
 
 def redact_for_dashboard(text: str, limit: int = 160) -> str:

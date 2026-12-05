@@ -8,13 +8,19 @@ Outputs:
 * Nginx rules (the same lines the gateway enforces), ready to paste into a server block;
 * Sigma detections (one per rule) for a SIEM that reads web-server logs;
 * a burned-credential watchlist (honeytoken credentials an attacker really used, as SHA-256) with the attacker address;
-* a hardening checklist for the weaknesses the observed attacks aim at.
+* a hardening checklist for the weaknesses the observed attacks aim at;
+* a STIX 2.1 bundle (indicators for applied rules and block-candidate addresses), a CSV of the rules, and an nginx login rate-limit snippet.
 """
 from __future__ import annotations
 
+import csv
+import datetime as _dt
 import hashlib
+import io
 import ipaddress
+import json
 import re
+import uuid
 from typing import Any
 
 # What to fix on a real server, by attack class. Short, concrete, and tied to the attack the trap actually saw.
@@ -140,6 +146,96 @@ def watchlist(burned: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+_STIX_NS = uuid.UUID("6f1b7c2e-5a41-5c3e-9d52-0b3a7e4d1c11")  # fixed namespace: the same rule always gets the same id
+LOGIN_PATH = "/api/v1/auth/login"
+
+
+def _stix_ts(value: Any) -> str:
+    """STIX timestamp (UTC, millisecond precision, trailing Z) from a datetime or ISO string; now if unparseable."""
+    dt: _dt.datetime | None = None
+    if isinstance(value, _dt.datetime):
+        dt = value
+    elif isinstance(value, str) and value:
+        try:
+            dt = _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            dt = None
+    if dt is None:
+        dt = _dt.datetime.now(_dt.timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_dt.timezone.utc)
+    return dt.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _stix_str(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def stix_text(rules: list[dict[str, Any]], burned: list[dict[str, Any]]) -> str:
+    """STIX 2.1 bundle (JSON text): one indicator per applied rule (URL pattern) and one per block-candidate address."""
+    now = _stix_ts(None)
+    objects: list[dict[str, Any]] = []
+    for r in _rules(rules):
+        stamp = _stix_ts(r.get("applied_at") or r.get("created_at"))
+        objects.append({
+            "type": "indicator", "spec_version": "2.1", "id": f"indicator--{uuid.uuid5(_STIX_NS, 'rule-' + str(r['id']))}",
+            "created": stamp, "modified": stamp,
+            "name": f"BearTrap learned {r['attack']} request (rule {r['id']})",
+            "description": "Request URI matching a pattern seen in an attack on the BearTrap decoy. Review before blocking.",
+            "indicator_types": ["malicious-activity"],
+            "pattern": f"[url:value MATCHES '{_stix_str('(?i)' + str(r['signature']))}']",
+            "pattern_type": "stix", "valid_from": stamp,
+            "labels": ["beartrap", str(r["attack"]).lower()],
+        })
+    for ip in watchlist(burned)["block_candidates"]:
+        kind = "ipv6-addr" if ":" in ip else "ipv4-addr"
+        objects.append({
+            "type": "indicator", "spec_version": "2.1", "id": f"indicator--{uuid.uuid5(_STIX_NS, 'ip-' + ip)}",
+            "created": now, "modified": now,
+            "name": f"BearTrap block candidate {ip}",
+            "description": "Address that used a decoy credential. A candidate, not proof of the attacker's identity.",
+            "indicator_types": ["malicious-activity"],
+            "pattern": f"[{kind}:value = '{ip}']", "pattern_type": "stix", "valid_from": now,
+            "labels": ["beartrap", "honeytoken-use"],
+        })
+    bundle = {"type": "bundle", "id": f"bundle--{uuid.uuid5(_STIX_NS, 'bundle-' + ','.join(o['id'] for o in objects))}", "objects": objects}
+    return json.dumps(bundle, indent=2) + "\n"
+
+
+def _csv_cell(value: Any) -> str:
+    text = str(value if value is not None else "")
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text  # stop spreadsheet formula injection
+
+
+def csv_text(rules: list[dict[str, Any]]) -> str:
+    """Applied rules as CSV (rule_id, attack, status, signature, nginx_rule) for a spreadsheet or a ticket."""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["rule_id", "attack", "status", "signature", "nginx_rule"])
+    for r in _rules(rules):
+        w.writerow([_csv_cell(r["id"]), _csv_cell(r["attack"]), _csv_cell(r.get("status")), _csv_cell(r["signature"]), _csv_cell(r.get("nginx_rule"))])
+    return buf.getvalue()
+
+
+def rate_limit_text(login_path: str = LOGIN_PATH, rate: str = "5r/m", burst: int = 5) -> str:
+    """Nginx login rate-limit snippet, plain text for a person to review (the trap's portal sign-in path by default)."""
+    if not re.fullmatch(r"/[A-Za-z0-9_./\-]{0,100}", login_path) or not re.fullmatch(r"\d{1,4}r/[sm]", rate):
+        raise ValueError("unsafe rate-limit parameters")
+    burst = max(0, min(int(burst), 100))
+    return "\n".join([
+        "# BearTrap: login rate limit. Review, then place the first line in the `http { }` block and the location in your `server { }`.",
+        "# Limits repeated sign-in attempts per client address (credential stuffing). Test with `nginx -t` before reload.",
+        "limit_req_zone $binary_remote_addr zone=beartrap_login:10m rate=" + rate + ";",
+        "",
+        f"location = {login_path} {{",
+        f"    limit_req zone=beartrap_login burst={burst} nodelay;",
+        "    limit_req_status 429;",
+        "    # proxy_pass / fastcgi_pass for your application goes here, unchanged",
+        "}",
+        "",
+    ])
+
+
 def checklist(attacks: list[str]) -> list[str]:
     items: list[str] = []
     for attack in dict.fromkeys(attacks):
@@ -159,5 +255,8 @@ def build(rules: list[dict[str, Any]], burned: list[dict[str, Any]]) -> dict[str
         "sigma": sigma_text(rules),
         "watchlist": watchlist(burned),
         "checklist": checklist(attacks),
+        "stix": stix_text(rules, burned),
+        "csv": csv_text(rules),
+        "ratelimit": rate_limit_text(),
         "rules_included": len(_rules(rules)),
     }

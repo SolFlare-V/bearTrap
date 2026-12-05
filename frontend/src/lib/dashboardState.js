@@ -16,7 +16,7 @@ export function formatRelativeTime(iso) {
 }
 
 // Deep links: #view=<tab>&s=<session id>. Lets a screen be shared or reloaded exactly as it was.
-export const TAB_IDS = ['overview', 'feed', 'investigation', 'dossier', 'replay', 'case', 'vaccines'];
+export const TAB_IDS = ['overview', 'feed', 'demo', 'investigation', 'dossier', 'replay', 'case', 'vaccines'];
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function readHash() {

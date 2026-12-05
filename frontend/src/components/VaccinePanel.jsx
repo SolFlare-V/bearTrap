@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Copy, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import DefenceCenter from '@/components/DefenceCenter.jsx';
+import { effortView } from '@/lib/demoInsights.js';
 
 const STATUS_META = {
   PENDING: { label: 'Pending approval', cls: 'bg-fill-amber text-strip-ink' },
@@ -50,6 +51,7 @@ function RuleTimeline({ rule }) {
 export default function VaccinePanel({
   rules = [],
   metrics = null,
+  verified = [],
   selectedSessionId = null,
   onApprove,
   onUndo,
@@ -99,6 +101,7 @@ export default function VaccinePanel({
   const mEvents = metrics?.events || {};
   const mRules = metrics?.rules || {};
   const mCanaries = metrics?.canaries || {};
+  const effort = effortView(metrics?.effort);
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-deck-800 p-5">
@@ -114,7 +117,25 @@ export default function VaccinePanel({
         <MetricTile label="AI agents suspected" value={mEvents.ai_agent_sessions ?? 0} sub="followed the bait note" />
       </div>
 
-      <DefenceCenter rules={rules} onUnauthorized={onUnauthorized} onUndo={onUndo} />
+      {effort && (
+        <section aria-label="Attacker effort and estimated cost" className="mb-5 rounded border border-deck-600 bg-deck-900/80 px-3.5 py-3">
+          <p className="text-[13px] text-cloud-3">Attacker effort wasted</p>
+          <p className="font-boardc text-2xl font-bold leading-tight text-hi">
+            {effort.minutes != null ? `${effort.minutes} min` : 'n/a'}
+            {effort.range && <span className="ml-3 text-sig-amber">about {effort.range}</span>}
+          </p>
+          {effort.assumptions.length > 0 && (
+            <>
+              <p className="mt-1.5 text-[13px] font-medium text-cloud-3">Assumptions behind the estimate</p>
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-5 text-[13.5px] text-cloud-2">
+                {effort.assumptions.map((a) => <li key={a}>{a}</li>)}
+              </ul>
+            </>
+          )}
+        </section>
+      )}
+
+      <DefenceCenter rules={rules} verified={verified} onUnauthorized={onUnauthorized} onUndo={onUndo} />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>

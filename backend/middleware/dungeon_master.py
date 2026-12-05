@@ -25,7 +25,8 @@ import database
 from . import sysinfo, tarpit
 from .commands_fs import FsCommands
 from .commands_sys import SysCommands
-from . import llm_guard
+from . import llm_guard, paced_bait
+from . import intent as intent_mod
 from .sqldata import honeytoken_for
 from .sqlengine import SqlEngine, Unsupported
 from .llm_adapter import LLMRouter, LLMUnavailable
@@ -36,7 +37,52 @@ from .vfs import FsError, Seed, User, UserDb, Vfs, normalize
 log = logging.getLogger("beartrap.shell")
 
 MAX_HISTORY = 300
-MAX_LLM_CACHE = 150
+MAX_LLM_CACHE = 200               # invented answers one world may keep; the oldest is dropped first
+MAX_INVENTED_FILES = 200          # invented files one world may keep
+INVENTED_TTL_S = 7 * 24 * 3600    # invented answers and files older than this are forgotten
+
+
+def cache_get(records: dict[str, Any], key: str, now: float | None = None) -> str | None:
+    """Cached invented answer, or None when absent or older than INVENTED_TTL_S (expired entries are removed)."""
+    now = time.time() if now is None else now
+    cache: dict[str, str] = records.setdefault("llm_cache", {})
+    stamps: dict[str, float] = records.setdefault("llm_cache_ts", {})
+    if key not in cache:
+        return None
+    born = stamps.setdefault(key, now)   # entries saved before expiry existed start their clock now
+    if now - born > INVENTED_TTL_S:
+        cache.pop(key, None)
+        stamps.pop(key, None)
+        return None
+    return cache[key]
+
+
+def cache_put(records: dict[str, Any], key: str, out: str, now: float | None = None) -> None:
+    """Store an invented answer: drop expired ones first, then the oldest while over MAX_LLM_CACHE."""
+    now = time.time() if now is None else now
+    cache: dict[str, str] = records.setdefault("llm_cache", {})
+    stamps: dict[str, float] = records.setdefault("llm_cache_ts", {})
+    for k in [k for k in cache if now - stamps.get(k, now) > INVENTED_TTL_S]:
+        cache.pop(k, None)
+        stamps.pop(k, None)
+    while len(cache) >= MAX_LLM_CACHE and key not in cache:
+        oldest = next(iter(cache))
+        cache.pop(oldest)
+        stamps.pop(oldest, None)
+    cache[key] = out
+    stamps[key] = now
+    for k in [k for k in stamps if k not in cache]:
+        stamps.pop(k, None)
+
+
+def invented_files_expired(records: dict[str, Any], now: float | None = None) -> list[str]:
+    """Paths of invented files older than INVENTED_TTL_S; they are removed from the registry (the caller deletes them)."""
+    now = time.time() if now is None else now
+    reg: dict[str, float] = records.setdefault("invented_files", {})
+    old = [p for p, t in reg.items() if now - t > INVENTED_TTL_S]
+    for p in old:
+        reg.pop(p, None)
+    return old
 MAX_RECENT = 5
 DB_PASSWORD = "FinC0re_Pr0d#2025"        # credential shown on the fake portal and planted in /opt/backups/.env.bak
 STEER_AFTER = 6   # commands without finding the backups before the one-time broadcast
@@ -407,6 +453,10 @@ class DungeonMaster(FsCommands, SysCommands):
                 reply.milestones.append(got)
                 reply.depth = got["depth"]
                 sh.session["depth"] = got["depth"]
+        try:
+            paced_bait.plant(sh)  # stage 2/3 bait appears only after CRED_USED / HOST_REACHED
+        except Exception:
+            log.exception("paced bait failed")
         reply.persistence = "persistence" in sh.notes
         reply.notes = set(sh.notes)
         if sh.world.dirty:
@@ -719,15 +769,17 @@ class DungeonMaster(FsCommands, SysCommands):
         names = ""
         if node is not None and node.is_dir:
             names = " ".join(n.name for n in sh.fs.listdir(node)[:40])
+        hint = intent_mod.hint_for_prompt(intent_mod.classify_intent([c for c, _o in sh.recent], [m[0] for m in sh.milestones]))
         return (f"Current user: {sh.user.name} (uid {sh.user.uid}), working directory: {sh.cwd}\n"
                 f"Files in the working directory: {names or '(none)'}\n"
+                + (f"{hint}\n" if hint else "")
                 + (f"Recent terminal history (oldest first):\n{hist}\n" if hist else ""))
 
     async def tier2(self, sh: ShellState, line: str, stdin: str | None) -> Result:
         key = self._cache_key(sh, line)
-        cache: dict[str, str] = sh.world.records.setdefault("llm_cache", {})
-        if key in cache:
-            return Result(out=cache[key], source="CACHE", cls=tarpit.MEDIUM)
+        hit = cache_get(sh.world.records, key)
+        if hit is not None:
+            return Result(out=hit, source="CACHE", cls=tarpit.MEDIUM)
         name = line.split()[0] if line.split() else "command"
         prompt = f"{self._context(sh)}\nEmulate this command:\n<<<INPUT\n{line[:600]}\nINPUT>>>"
         if stdin:
@@ -741,9 +793,7 @@ class DungeonMaster(FsCommands, SysCommands):
         out = self._accept(sh, text, name)
         if out is None:
             return Result(err=f"bash: {name}: command not found\n", status=127, cls=tarpit.MEDIUM)
-        if len(cache) >= MAX_LLM_CACHE:
-            cache.pop(next(iter(cache)))
-        cache[key] = out
+        cache_put(sh.world.records, key, out)
         sh.world.dirty = True
         return Result(out=out, source="LLM", llm=provider, cls=tarpit.HEAVY)
 
@@ -773,6 +823,9 @@ class DungeonMaster(FsCommands, SysCommands):
         from .vfs import R, X, can
         if not (can(parent, sh.user, R) and can(parent, sh.user, X)):
             return None
+        self.expire_invented_files(sh)
+        if len(sh.world.records.setdefault("invented_files", {})) >= MAX_INVENTED_FILES:
+            return None   # this world already holds its share of invented files: plain "No such file"
         prompt = (f"{self._context(sh)}\nPrint the exact contents of the file {canon} (a small file, at most 25 lines) as it "
                   "would exist on this finance company's production server.\n<<<INPUT\ncat " + canon + "\nINPUT>>>")
         text, provider = await self._llm(sh, SYSTEM_PROMPT, prompt, max_tokens=190)
@@ -787,9 +840,23 @@ class DungeonMaster(FsCommands, SysCommands):
             sh.fs.chown(canon, "/", "/", root, parent.u, parent.g)
         except FsError:
             return content
+        sh.world.records.setdefault("invented_files", {})[canon] = time.time()
         sh.world.dirty = True
         sh.last_llm_provider = provider
         return content
+
+    def expire_invented_files(self, sh: ShellState, now: float | None = None) -> int:
+        """Delete invented files older than INVENTED_TTL_S from this world's filesystem. Returns how many were removed."""
+        removed = 0
+        for p in invented_files_expired(sh.world.records, now):
+            try:
+                sh.fs.remove(p, "/", "/", self._root_user(sh), recursive=False)
+                removed += 1
+            except FsError:
+                pass   # already deleted by the visitor
+        if removed:
+            sh.world.dirty = True
+        return removed
 
     # ------------------------------------------------------------------------------------------ pending prompts
     async def handle_pending(self, sh: ShellState, line: str) -> Result:
@@ -966,9 +1033,9 @@ class DungeonMaster(FsCommands, SysCommands):
             self.sql_answered += 1
             return Result(out=answer.text, cls=cls)
         key = self._cache_key(sh, "SQL:" + sql)
-        cache: dict[str, str] = sh.world.records.setdefault("llm_cache", {})
-        if key in cache:
-            return Result(out=cache[key], cls=cls)
+        hit = cache_get(sh.world.records, key)
+        if hit is not None:
+            return Result(out=hit, cls=cls)
         text, provider = await self._llm(
             sh, DB_SYSTEM_PROMPT, f"Database: {db}\nEmulate this SQL statement:\n<<<INPUT\n{sql[:600]}\nINPUT>>>",
             max_tokens=190, user_text=sql,
@@ -982,9 +1049,7 @@ class DungeonMaster(FsCommands, SysCommands):
         if out is None:
             out = 'ERROR:  syntax error at or near ";"\n'
         else:
-            if len(cache) >= MAX_LLM_CACHE:
-                cache.pop(next(iter(cache)))
-            cache[key] = out
+            cache_put(sh.world.records, key, out)
             sh.world.dirty = True
         return Result(out=out, source="LLM", llm=provider, cls=cls)
 

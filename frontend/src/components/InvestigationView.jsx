@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, FileSearch, FileText, History, RefreshCw, Shield } from 'lucide-react';
 import AttackGraph, { formatClock } from '@/components/AttackGraph.jsx';
+import IntentBadge from '@/components/IntentBadge.jsx';
+import { intentView, returningNote } from '@/lib/demoInsights.js';
 import { buildAttackPath } from '@/lib/attackPath.js';
 import { redactText } from '@/lib/caseStory.js';
 
@@ -132,6 +134,8 @@ export default function InvestigationView({ session, onOpenTab, onUnauthorized }
   const verdict = text(dossier?.verdict || session.verdict) || null;
   const actorName = (profile.tool_assisted && profile.actor === 'HUMAN_OPERATOR' ? 'Human, tool-assisted' : ACTOR_NAME[profile.actor]) || 'Not classified yet';
   const status = live.blocked ? 'Blocked' : live.end_reason ? `Ended (${safe(live.end_reason, 40)})` : 'Active';
+  const intentInfo = intentView(dossier?.intent);
+  const returning = returningNote(dossier?.returning_match);
   const confidence = Number.isFinite(Number(profile.confidence)) && profile.confidence != null ? Number(profile.confidence) : null;
 
   return (
@@ -152,6 +156,9 @@ export default function InvestigationView({ session, onOpenTab, onUnauthorized }
           Depth <span className="font-semibold text-sig-amber">{text(live.depth ?? session.depth ?? 0)}</span>
         </p>
         <p className="text-[15px] text-cloud-2">{status}</p>
+        {intentInfo && <IntentBadge intent={intentInfo} />}
+        {intentInfo?.verdict && <p className="basis-full text-[15px] font-medium text-hi">{intentInfo.verdict}</p>}
+        {returning && <p className="basis-full text-[14.5px] text-sig-amber">{returning}</p>}
       </div>
 
       {/* the route */}
@@ -203,6 +210,7 @@ export default function InvestigationView({ session, onOpenTab, onUnauthorized }
                 events={events}
                 canaries={canaries}
                 rules={rules}
+                provenanceChain={dossier?.provenance_chain}
                 selectedNodeId={selected?.id ?? null}
                 onSelectNode={(nodeId) => setPick({ forId: sid, nodeId })}
               />

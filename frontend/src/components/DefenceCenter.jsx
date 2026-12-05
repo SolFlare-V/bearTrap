@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Pause, Play } from 'lucide-react';
+import BeforeAfterCard from '@/components/BeforeAfterCard.jsx';
 
 const FETCH_OPTS = { credentials: 'same-origin' };
 
@@ -51,7 +52,7 @@ function download(name, text, type = 'text/plain') {
  * Defence activity: what the engine applied by itself, what it held back and why, the pause switch, the audit trail,
  * and the rules a real server can use. Everything shown comes from the engine's records.
  */
-export default function DefenceCenter({ rules = [], onUnauthorized, onUndo }) {
+export default function DefenceCenter({ rules = [], verified = [], onUnauthorized, onUndo }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -103,6 +104,26 @@ export default function DefenceCenter({ rules = [], onUnauthorized, onUndo }) {
       else download('beartrap-hardening-checklist.txt', b.checklist.map((x, i) => `${i + 1}. ${x}`).join('\n') + '\n');
     } catch {
       setBundleError('Could not build the defence bundle.');
+    }
+    return undefined;
+  };
+
+  const getExport = async (kind) => {
+    setBundleError('');
+    const meta = {
+      stix: ['beartrap-indicators.stix.json', 'application/json'],
+      csv: ['beartrap-indicators.csv', 'text/csv'],
+      ratelimit: ['beartrap-ratelimit.conf', 'text/plain'],
+    }[kind];
+    try {
+      const res = await fetch(`/api/defense/export/${kind}`, FETCH_OPTS);
+      if (res.status === 401) return onUnauthorized?.();
+      if (!res.ok) throw new Error(String(res.status));
+      const ct = res.headers.get('content-type') || '';
+      const body = ct.includes('json') ? JSON.stringify(await res.json(), null, 2) : await res.text();
+      download(meta[0], body, meta[1]);
+    } catch {
+      setBundleError('Could not build that export. The backend may need a restart.');
     }
     return undefined;
   };
@@ -189,6 +210,8 @@ export default function DefenceCenter({ rules = [], onUnauthorized, onUndo }) {
         </div>
       </div>
 
+      <BeforeAfterCard verified={verified} />
+
       <div className="mt-4 border-t border-deck-600 pt-3">
         <p className="text-[13px] font-medium uppercase tracking-wide text-cloud-3">How the layers fit together</p>
         <ol className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-5" aria-label="Defence layers">
@@ -208,11 +231,14 @@ export default function DefenceCenter({ rules = [], onUnauthorized, onUndo }) {
             ['sigma', 'Sigma detections'],
             ['watchlist', 'Burned-credential watchlist'],
             ['checklist', 'Hardening checklist'],
+            ['stix', 'STIX indicators'],
+            ['csv', 'CSV indicators'],
+            ['ratelimit', 'Rate-limit config'],
           ].map(([kind, label]) => (
             <button
               key={kind}
               type="button"
-              onClick={() => getBundle(kind)}
+              onClick={() => (['stix', 'csv', 'ratelimit'].includes(kind) ? getExport(kind) : getBundle(kind))}
               className="inline-flex items-center gap-1.5 rounded border border-deck-500 px-3 py-1.5 text-[14.5px] font-medium text-cloud transition-colors hover:border-cloud-3 hover:bg-deck-700"
             >
               <Download className="h-4 w-4" aria-hidden="true" />

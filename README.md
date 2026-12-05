@@ -109,7 +109,7 @@ Full plan: [docs/FINAL_PLAN.md](docs/FINAL_PLAN.md) · Build log: [progress/prog
 
 ```
  Attacker ──► :8080 ┐                         ┌──► Postgres (internal only)
-                    ├─► Nginx gateway ─► FastAPI engine ──► Ollama (llama3.2:3b, primary)
+                    ├─► Nginx gateway ─► FastAPI engine ──► Ollama (llama3.2:1b, primary)
  Defender ──► :8081 ┘   (rate limits,     (Dungeon Master)  └─► Gemini (automatic fallback)
  (127.0.0.1 only)        auth, headers)         │
                                                 └─► read-only volume ◄── Decoy "Ghost Admin" (no network)
@@ -176,7 +176,7 @@ In this option, run every `docker` command in the Ubuntu terminal (WSL), not Pow
 
 ### 3. Ollama (the local AI model)
 
-Nothing to install: Ollama runs as the `ollama` container and the first `docker compose up` downloads `llama3.2:3b`
+Nothing to install: Ollama runs as the `ollama` container and the first `docker compose up` downloads `llama3.2:1b`
 (about 2 GB). If you also want Ollama on Windows for experiments, `winget install -e --id Ollama.Ollama`, but BearTrap does not use it.
 
 ### 4. Gemini API key (fallback LLM)
@@ -261,7 +261,7 @@ Try this in the fake terminal: `ls -la` · `cat /opt/backups/.env.bak` (denied) 
 
 ```powershell
 curl.exe -s http://localhost:8081/api/health        # needs the dashboard cookie; easier to look at the dashboard
-docker compose exec ollama ollama list              # llama3.2:3b should be listed
+docker compose exec ollama ollama list              # llama3.2:1b should be listed
 docker compose exec ollama ollama ps                # PROCESSOR column shows GPU or CPU
 ```
 

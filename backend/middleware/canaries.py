@@ -6,6 +6,7 @@ exact artifact or credential that leaked (e.g. `/opt/backups/.env.bak` vs
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import uuid
@@ -41,6 +42,42 @@ PLANTED_CREDENTIALS: tuple[dict[str, str], ...] = (
         "secret": "fc_live_9a8f2e1c4b7d",
     },
 )
+
+# ----- per-vendor decoy credentials -------------------------------------------------------------------------------
+# One distinct, never-valid token per named vendor, so a later hit says WHICH vendor token leaked. They are derived from
+# a fixed label (not randomness) so every restart plants the same value and the unique index stays satisfied; they are
+# built at run time, so no vendor-shaped literal is stored in the source. Decoys only: they unlock nothing anywhere.
+VENDORS: dict[str, dict[str, str]] = {
+    "aws": {"placement": "/home/admin/.aws/credentials", "var": "AWS_ACCESS_KEY_ID", "prefix": "AKIA", "alphabet": "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", "length": "16"},
+    "stripe": {"placement": "/opt/fincore/conf/vendors.env", "var": "STRIPE_API_KEY", "prefix": "sk_live_", "alphabet": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "length": "24"},
+    "github": {"placement": "/home/admin/.config/gh/hosts.yml", "var": "GITHUB_TOKEN", "prefix": "ghp_", "alphabet": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "length": "36"},
+}
+
+
+def vendor_canary(vendor: str) -> dict[str, str]:
+    """Decoy credential for a named vendor: {vendor, placement, filename, secret, var}. Raises KeyError for unknown vendors."""
+    spec = VENDORS[vendor]
+    digest = hashlib.sha256(f"beartrap-vendor-canary:{vendor}".encode()).digest()
+    alphabet, n = spec["alphabet"], int(spec["length"])
+    body = "".join(alphabet[digest[i % len(digest)] % len(alphabet)] for i in range(n))
+    return {"vendor": vendor, "placement": spec["placement"], "filename": f"{spec['var']} (vendor:{vendor})",
+            "secret": spec["prefix"] + body, "var": spec["var"]}
+
+
+def vendor_for_secret(secret: str) -> str | None:
+    """Which vendor token is this? None when it is not a vendor canary."""
+    for v in VENDORS:
+        if vendor_canary(v)["secret"] == secret:
+            return v
+    return None
+
+
+def vendor_env_text() -> str:
+    """The planted file body carrying every vendor decoy (KEY=value lines)."""
+    lines = ["# vendor integrations - old keys, rotate after Q4 close"]
+    lines += [f"{c['var']}={c['secret']}" for c in (vendor_canary(v) for v in VENDORS)]
+    return "\n".join(lines) + "\n"
+
 
 _BAIT_HTML_BASE = """<!DOCTYPE html>
 <html lang="en">
@@ -138,6 +175,11 @@ async def ensure_planted_credentials(pool: Any) -> None:
             filename=item["filename"],
             secret=item["secret"],
         )
+    for vendor in VENDORS:
+        c = vendor_canary(vendor)
+        await database.ensure_credential_canary(
+            pool, session_id=None, placement=c["placement"], filename=c["filename"], secret=c["secret"]
+        )
 
 
 def _beacon_urls(base_url: str, canary_id: str) -> tuple[str, str]:
@@ -173,7 +215,7 @@ async def build_bait_download(
         body = _README_TEMP_BASE.replace("{url_beacon}", link_url)
         return body.encode("utf-8"), "text/plain; charset=utf-8", canary
     if filename == ".env.bak":
-        body = _ENV_BAK_BASE.replace("{url_beacon}", link_url)
+        body = _ENV_BAK_BASE.replace("{url_beacon}", link_url) + vendor_env_text()
         return body.encode("utf-8"), "text/plain; charset=utf-8", canary
 
     raise KeyError(filename)

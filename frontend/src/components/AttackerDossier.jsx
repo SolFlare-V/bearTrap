@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Ban, FilePlus2, OctagonX, Shield, UserCheck } from 'lucide-react';
 import { provenance } from '@/lib/provenance.js';
+import { intentView, returningNote } from '@/lib/demoInsights.js';
+import IntentBadge from '@/components/IntentBadge.jsx';
+import HoneytokenLookup from '@/components/HoneytokenLookup.jsx';
 
 const FETCH_OPTS = { credentials: 'same-origin' };
 
@@ -14,7 +17,7 @@ const VERDICT_STYLE = {
  * Full attacker dossier: profiler confidence, MITRE ATT&CK summary, canaries,
  * persistent world visits, and defender actions (drop breadcrumb, end session, block IP).
  */
-export default function AttackerDossier({ session, onUnauthorized, onActionComplete }) {
+export default function AttackerDossier({ session, onUnauthorized, onActionComplete, onOpenSession }) {
   const [dossier, setDossier] = useState(null);
   const [loading, setLoading] = useState(false);
   const [bcKind, setBcKind] = useState('credential');
@@ -64,6 +67,8 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
   const verdict = dossier?.verdict || session.verdict || 'SUSPICIOUS';
   const liveSession = dossier?.session || session;
   const prov = provenance(liveSession, canaries, events);
+  const intent = intentView(dossier?.intent);
+  const returning = returningNote(dossier?.returning_match);
 
   const handleBreadcrumb = async (e) => {
     e.preventDefault();
@@ -147,6 +152,23 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
         >
           {statusMsg.text}
         </div>
+      )}
+
+      {(intent || returning) && (
+        <section aria-label="Verdict and intent" className="rounded border border-deck-600 bg-deck-900/80 px-4 py-3">
+          {intent && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <IntentBadge intent={intent} />
+              {intent.verdict && <p className="text-[15.5px] font-medium text-hi">{intent.verdict}</p>}
+            </div>
+          )}
+          {intent && intent.reasons.length > 0 && (
+            <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[14px] text-cloud-2">
+              {intent.reasons.map((r) => <li key={r}>{r}</li>)}
+            </ul>
+          )}
+          {returning && <p className="mt-1.5 text-[14.5px] font-medium text-sig-amber">{returning}</p>}
+        </section>
       )}
 
       {/* Top profile & verdict summary */}
@@ -309,6 +331,8 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
             ))}
           </ul>
         </div>
+
+        <HoneytokenLookup onUnauthorized={onUnauthorized} onOpenSession={onOpenSession} />
 
         <div className="rounded border border-deck-600 bg-deck-900/80 p-4">
           <h4 className="font-boardc text-xl font-semibold text-hi">Canary Traps</h4>

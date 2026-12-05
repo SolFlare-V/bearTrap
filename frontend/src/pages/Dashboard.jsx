@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Check, FileSearch, FileText, History, LayoutDashboard, Network, ShieldAlert } from 'lucide-react';
+import { Activity, Check, FileSearch, FileText, History, LayoutDashboard, MonitorPlay, Network, ShieldAlert } from 'lucide-react';
 import LiveFeed from '@/components/LiveFeed.jsx';
 import SessionStrip from '@/components/SessionStrip.jsx';
 import DescentTrack from '@/components/DescentTrack.jsx';
@@ -14,6 +14,9 @@ import Overview from '@/components/Overview.jsx';
 import StoryLine from '@/components/StoryLine.jsx';
 import TerminalMirror from '@/components/TerminalMirror.jsx';
 import ViewBoundary from '@/components/ViewBoundary.jsx';
+import DemoSplit from '@/components/DemoSplit.jsx';
+import IntentBadge from '@/components/IntentBadge.jsx';
+import { intentView, returningNote } from '@/lib/demoInsights.js';
 import DashboardHeader from '@/components/DashboardHeader.jsx';
 import { formatRelativeTime, normalizeEventsPayload, normalizeSessionsPayload, readHash, sortSessionsDesc } from '@/lib/dashboardState.js';
 import { isMuted } from '@/lib/trapStats.js';
@@ -23,7 +26,7 @@ const MAX_SEEN_IDS = 5000;
 const FETCH_OPTS = { credentials: 'same-origin' };
 
 const VIEW_GROUPS = [
-  { label: 'Watch', tabs: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'feed', label: 'Live Feed', icon: Activity }] },
+  { label: 'Watch', tabs: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'feed', label: 'Live Feed', icon: Activity }, { id: 'demo', label: 'Demo', icon: MonitorPlay }] },
   {
     label: 'Investigate',
     tabs: [
@@ -55,6 +58,8 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
   const [canaryAlerts, setCanaryAlerts] = useState([]);
   const [defenceToast, setDefenceToast] = useState(null);
   const [profiles, setProfiles] = useState({}); // session id -> { actor, confidence, reason }
+  const [verified, setVerified] = useState([]); // 'verified' defence_activity payloads, newest first
+  const [focusDetail, setFocusDetail] = useState(null); // { id, body } of GET /api/sessions/{id} for the focused session
   const dismissedAlertsRef = useRef(new Set());
   const ackInitRef = useRef(false);
 
@@ -400,6 +405,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
         if (msg.type === 'defence_activity') {
           const p = msg.payload || {};
           const r = p.rule || {};
+          if (p.kind === 'verified') setVerified((prev) => [p, ...prev].slice(0, 20));
           setDefenceToast({
             id: `${r.id}-${p.kind}-${Date.now()}`,
             text: p.kind === 'verified' ? p.message : p.kind === 'auto_apply' ? `Rule auto-applied: ${r.attack} (#${r.id}). Undo is on the Vaccines tab.` : `Rule #${r.id} expired and was removed.`,
@@ -645,6 +651,31 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
     focusProfile?.confidence && focus?.actor && focus.actor !== 'UNKNOWN'
       ? `${focusActorBase} (${focusProfile.confidence}%)`
       : focusActorBase;
+  const focusId = focus?.id ?? null;
+  const focusEvents = focus?.event_count;
+  useEffect(() => {
+    if (!focusId) return undefined;
+    let alive = true;
+    const timer = setTimeout(() => {
+      fetch(`/api/sessions/${focusId}`, FETCH_OPTS)
+        .then((res) => {
+          if (res.status === 401) {
+            handleUnauthorized();
+            return null;
+          }
+          return res.ok ? res.json() : null;
+        })
+        .then((body) => alive && body && typeof body === 'object' && setFocusDetail({ id: focusId, body }))
+        .catch(() => {});
+    }, 600);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [focusId, focusEvents, handleUnauthorized]);
+  const detail = focusDetail && focusDetail.id === focusId ? focusDetail.body : null;
+  const focusIntent = intentView(detail?.intent);
+  const focusReturning = returningNote(detail?.returning_match);
   const pendingRulesCount = rules.filter((r) => r.status === 'PENDING').length;
 
   const handleApproveRule = useCallback(
@@ -814,6 +845,13 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
                       </span>
                     )}
                   </p>
+                  {focusIntent && (
+                    <p className="flex basis-full flex-wrap items-center gap-x-2 text-[14.5px] text-hi">
+                      <IntentBadge intent={focusIntent} />
+                      {focusIntent.verdict}
+                      {focusReturning && <span className="text-sig-amber">{focusReturning}</span>}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -912,6 +950,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
               </div>
             </div>
           )}
+          {activeTab === 'demo' && <DemoSplit session={focus} events={events} detail={detail} verified={verified} />}
           {activeTab === 'investigation' && (
             <InvestigationView session={focus} onOpenTab={setActiveTab} onUnauthorized={handleUnauthorized} />
           )}
@@ -920,6 +959,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
               session={focus}
               onUnauthorized={handleUnauthorized}
               onActionComplete={fetchInitialState}
+              onOpenSession={(sid) => setSelectedSessionId(sid)}
             />
           )}
           {activeTab === 'replay' && (
@@ -930,6 +970,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
             <VaccinePanel
               rules={rules}
               metrics={metrics}
+              verified={verified}
               selectedSessionId={selectedSessionId}
               onApprove={handleApproveRule}
               onUndo={handleUndoRule}

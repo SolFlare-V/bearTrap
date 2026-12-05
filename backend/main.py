@@ -27,7 +27,7 @@ from defender_auth import (
     defender_request_ok,
     require_defender,
 )
-from middleware import canaries, llm_guard, profiler, sysinfo
+from middleware import canaries, fingerprint, intent, llm_guard, profiler, provenance, sqldata, sysinfo
 from middleware.autovax import AutoVaccinator
 from middleware.demo_runner import DemoRunner
 from middleware.dungeon_master import DB_SYSTEM_PROMPT, SYSTEM_PROMPT, DungeonMaster, attacker_key_for
@@ -36,6 +36,8 @@ from middleware.vaccinator import Vaccinator, build_iptables_snippet, is_allowli
 from middleware.vfs import Seed
 from routes import decoys as decoy_routes
 from routes import defense as defense_routes
+from routes import reality as reality_routes
+from routes import learn as learn_routes
 from routes import demo as demo_routes
 from ws_manager import DashboardHub
 
@@ -52,6 +54,7 @@ DECOY_COOKIE_MAX_AGE_S = 7 * 24 * 3600
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.pool = await database.init_pool(settings.database_url)
+    sqldata.set_honeytoken_key(settings.cookie_secret)
     app.state.hub = DashboardHub()
     router = build_router(
         provider=settings.llm_provider, fallback=settings.llm_fallback,
@@ -904,8 +907,30 @@ async def api_session_dossier(session_id: str) -> dict[str, Any]:
         if session.get("attacker_key")
         else {"files": {}, "records": {}, "visits": 1}
     )
+    cmds = [str(e.get("input") or "") for e in events if e.get("type") == "SHELL_CMD"]
+    own_fp = fingerprint.fingerprint(events)
+    returning: list[dict[str, Any]] = []
+    if own_fp["features"]["n"] >= 3:
+        other_rows = await app.state.pool.fetch(
+            """
+            SELECT e.session_id::text AS sid, e.input, e.type, e.gap_ms
+            FROM events e
+            WHERE e.type = 'SHELL_CMD' AND e.session_id IN (
+                SELECT id FROM sessions WHERE id <> $1::uuid AND depth >= 3 ORDER BY started_at DESC LIMIT 40)
+            ORDER BY e.id ASC LIMIT 4000
+            """,
+            sid,
+        )
+        by_sid: dict[str, list[dict[str, Any]]] = {}
+        for r in other_rows:
+            by_sid.setdefault(r["sid"], []).append(dict(r))
+        returning = fingerprint.returning_matches(own_fp, [(k, fingerprint.fingerprint(v)) for k, v in by_sid.items()])
     return {
         "session": session,
+        "intent": intent.classify_intent(cmds, [str(m.get("kind") or "") for m in milestones]),
+        "provenance_chain": provenance.build_chain(events, can_rows, milestones),
+        "fingerprint": {"hash": own_fp["hash"], "note": "coarse behaviour hash, heuristic"},
+        "returning_match": [{**m, "note": fingerprint.LABEL} for m in returning],
         "profile": prof.as_dict(),
         "verdict": verdict,
         "milestones": milestones,
@@ -1171,6 +1196,8 @@ async def ws_dashboard(websocket: WebSocket) -> None:
 app.include_router(DEFENDER_ROUTER)
 app.include_router(demo_routes.build_router(require_defender))
 app.include_router(defense_routes.build_router(require_defender))
+app.include_router(reality_routes.build_router(require_defender))
+app.include_router(learn_routes.build_router(require_defender))
 app.include_router(
     decoy_routes.build_router(
         decoy_routes.DecoyContext(

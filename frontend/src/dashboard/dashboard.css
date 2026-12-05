@@ -55,3 +55,23 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Demo / insight animations. Each is also covered by the reduced-motion rule above and by motion-reduce: classes. */
+@keyframes bt-route-light {
+  0% { opacity: 0.25; filter: none; }
+  40% { opacity: 1; filter: drop-shadow(0 0 5px rgb(var(--sig-amber))); }
+  100% { opacity: 1; filter: none; }
+}
+.bt-route-light {
+  animation: bt-route-light 0.7s ease-out both;
+}
+@keyframes bt-ba-slide {
+  from { opacity: 0; transform: translateX(-14px); }
+  to { opacity: 1; transform: none; }
+}
+.bt-ba-in {
+  animation: bt-ba-slide 0.6s ease-out 0.35s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bt-route-light, .bt-ba-in { animation: none !important; }
+}

@@ -103,7 +103,7 @@ class FakeRouter:
             text = "id,vendor,amount\n1,Meridian Logistics,12400.00\n2,Harbor Freight Services,8310.50\n"
         else:
             text = "tar: Removing leading `/' from member names\n"
-        return LLMResult(text=text, provider="ollama", model="llama3.2:3b", latency_ms=5, fallback_used=False)
+        return LLMResult(text=text, provider="ollama", model="llama3.2:1b", latency_ms=5, fallback_used=False)
 
 
 async def main():

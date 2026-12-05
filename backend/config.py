@@ -46,8 +46,8 @@ class Settings:
     gemini_api_key: str
     dash_token: str
     cookie_secret: str
-    llm_fallback: str = "gemini"
-    ollama_model: str = "llama3.2:3b"
+    llm_fallback: str = "none"
+    ollama_model: str = "llama3.2:1b"
     gemini_model: str = "gemini-3.1-flash-lite"
     ollama_timeout_s: float = 6.0
     gemini_timeout_s: float = 7.0
@@ -80,7 +80,7 @@ def load_settings() -> Settings:
         raise RuntimeError(
             f"LLM_PROVIDER must be one of {_VALID_LLM_PROVIDERS}, got {provider!r}"
         )
-    fallback = os.environ.get("LLM_FALLBACK", "gemini").strip().lower()
+    fallback = os.environ.get("LLM_FALLBACK", "none").strip().lower()
     if fallback not in _VALID_LLM_FALLBACKS:
         raise RuntimeError(f"LLM_FALLBACK must be one of {_VALID_LLM_FALLBACKS}, got {fallback!r}")
     dash_token = os.environ.get("DASH_TOKEN", "").strip()
@@ -100,9 +100,9 @@ def load_settings() -> Settings:
         ollama_url=os.environ.get("OLLAMA_URL", "").strip(),
         gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
         llm_fallback=fallback,
-        ollama_model=os.environ.get("OLLAMA_MODEL", "llama3.2:3b").strip() or "llama3.2:3b",
+        ollama_model=os.environ.get("OLLAMA_MODEL", "llama3.2:1b").strip() or "llama3.2:1b",
         gemini_model=os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite",
-        ollama_timeout_s=_float_env("OLLAMA_TIMEOUT_S", 6.0),
+        ollama_timeout_s=_float_env("OLLAMA_TIMEOUT_S", 15.0),
         gemini_timeout_s=_float_env("GEMINI_TIMEOUT_S", 7.0),
         llm_calls_per_session=int(_float_env("LLM_CALLS_PER_SESSION", 40)),
         llm_per_ip_per_min=int(_float_env("LLM_PER_IP_PER_MIN", 20)),

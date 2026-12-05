@@ -10,7 +10,9 @@ Pure data, no I/O. Passwords are fake hashes of no real value.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import random
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -216,13 +218,28 @@ def with_honeytoken(base: dict[str, Table], token: str) -> dict[str, Table]:
     return out
 
 
+_HT_KEY = f"honeytoken:{SEED}".encode()
+
+
+def set_honeytoken_key(secret: str) -> None:
+    """Key the honeytoken tags with an app secret (called once at startup). Without it a fixed key is used."""
+    global _HT_KEY
+    if secret:
+        _HT_KEY = f"honeytoken:{secret}".encode()
+
+
 def honeytoken_for(session_id: str) -> str:
-    """The account number planted for one session. Looks like any other (FC-12345678) and is derived from the session id,
-    so a defender can find which session read it by hashing the known session ids (see decode_honeytoken)."""
-    digest = hashlib.sha256(f"honeytoken:{SEED}:{session_id}".encode()).hexdigest()
-    return f"FC-{10_000_000 + int(digest[:12], 16) % 89_999_999}"
+    """The account number planted for one session: FC- plus 8 digits taken from an HMAC of the session id.
+
+    It looks like any other account number. The session id cannot fit in 8 digits, so decoding recomputes the tag for
+    known session ids (see decode_honeytoken); without the app secret nobody can forge or reverse a tag."""
+    mac = hmac.new(_HT_KEY, session_id.encode(), hashlib.sha256).hexdigest()
+    return f"FC-{10_000_000 + int(mac[:12], 16) % 89_999_999}"
 
 
 def decode_honeytoken(token: str, session_ids: list[str]) -> str | None:
-    """The session a honeytoken was issued to, if it is one of `session_ids`."""
-    return next((sid for sid in session_ids if honeytoken_for(sid) == token), None)
+    """The session a honeytoken was issued to, if it is one of `session_ids`. Rejects anything that is not exactly a tag."""
+    token = (token or "").strip().upper()
+    if not re.fullmatch(r"FC-\d{8}", token):
+        return None
+    return next((sid for sid in session_ids if hmac.compare_digest(honeytoken_for(sid), token)), None)

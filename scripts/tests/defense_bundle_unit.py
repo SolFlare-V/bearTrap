@@ -63,5 +63,36 @@ print("== Build")
 b = db.build(rules, [])
 check(b["rules_included"] == 2 and set(b) >= {"nginx", "sigma", "watchlist", "checklist"}, "bundle has all four parts")
 
+print("== STIX, CSV, rate limit")
+import json  # noqa: E402
+import re  # noqa: E402
+import uuid  # noqa: E402
+
+burned = [{"placement": "ssh", "secret": "x", "hit_ip": "93.184.216.34", "hit_at": "t"}, {"placement": "ssh", "secret": "y", "hit_ip": "10.0.0.5", "hit_at": "t"}]
+st = json.loads(db.stix_text([dict(r, applied_at="2026-11-30T10:00:00+00:00") for r in rules], burned))
+objs = st["objects"]
+check(st["type"] == "bundle" and st["id"].startswith("bundle--") and uuid.UUID(st["id"][8:]).version == 5, "STIX bundle has a uuid5 id")
+check(len(objs) == 3, "one indicator per applied rule plus one per public block candidate", str(len(objs)))
+check(all(o["type"] == "indicator" and o["spec_version"] == "2.1" and uuid.UUID(o["id"][11:]).version == 5 for o in objs), "indicators carry valid ids")
+check(all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", o[k]) for o in objs for k in ("created", "modified", "valid_from")), "timestamps are STIX format")
+check(any(o["pattern"] == "[url:value MATCHES '(?i)(union.+select|1=1)']" for o in objs), "rule pattern uses url:value MATCHES", str([o["pattern"] for o in objs]))
+check(any(o["pattern"] == "[ipv4-addr:value = '93.184.216.34']" for o in objs) and "10.0.0.5" not in json.dumps(st), "public address listed, private never")
+check("bad;sig" not in json.dumps(st) and "%3cscript" not in json.dumps(st), "unsafe and non-applied rules are left out")
+check(json.loads(db.stix_text(rules, burned))["objects"][0]["id"] == json.loads(db.stix_text(rules, burned))["objects"][0]["id"], "ids are stable across runs")
+check(db._stix_str("a'b\\c") == "a\\'b\\\\c", "quotes and backslashes are escaped in patterns")
+check(json.loads(db.stix_text([], []))["objects"] == [], "empty bundle is valid")
+cv = db.csv_text(rules).splitlines()
+check(cv[0] == "rule_id,attack,status,signature,nginx_rule" and len(cv) == 3, "CSV has a header and one row per applied rule", str(cv))
+check(db._csv_cell("=cmd|x") == "'=cmd|x", "CSV cells cannot start a formula")
+rl = db.rate_limit_text()
+check("limit_req_zone $binary_remote_addr zone=beartrap_login:10m rate=5r/m;" in rl and "location = /api/v1/auth/login" in rl and "limit_req zone=beartrap_login burst=5" in rl, "rate-limit snippet", rl)
+try:
+    db.rate_limit_text("/x; evil", "5r/m")
+    check(False, "unsafe login path is refused")
+except ValueError:
+    check(True, "unsafe login path is refused")
+b2 = db.build(rules, burned)
+check({"stix", "csv", "ratelimit"} <= set(b2), "build() includes the new exports")
+
 print(f"\nRESULT: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
