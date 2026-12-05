@@ -169,13 +169,34 @@ def require_defender(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
 
+_LOGIN_MAX_FAILS = 5
+_LOGIN_WINDOW_S = 300.0
+_login_failures: dict[str, list[float]] = {}
+
+
+def _login_locked(key: str, now: float) -> bool:
+    """True when this client has failed the dashboard login too often in the last few minutes."""
+    recent = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW_S]
+    if recent:
+        _login_failures[key] = recent
+    else:
+        _login_failures.pop(key, None)
+    return len(recent) >= _LOGIN_MAX_FAILS
+
+
 @app.post("/api/auth/login")
 async def auth_login(body: TokenLogin, request: Request) -> Response:
     if not _defender_request_ok(request.headers):
         raise HTTPException(status_code=403, detail="Forbidden")
+    key = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    if _login_locked(key, now):
+        raise HTTPException(status_code=429, detail="Too many attempts. Try again in a few minutes.")
     if not pipeline.token_matches(body.token, settings.dash_token):
+        _login_failures.setdefault(key, []).append(now)
         await asyncio.sleep(0.5)  # slows online guessing; nginx also rate-limits this route
         raise HTTPException(status_code=401, detail="Not authenticated")
+    _login_failures.pop(key, None)
     res = Response(status_code=204)
     res.set_cookie(
         key=pipeline.DASH_COOKIE_NAME,

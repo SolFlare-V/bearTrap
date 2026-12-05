@@ -6,6 +6,25 @@ BearTrap is a **self-contained honeypot that fights back**. It exposes a fake fi
 server (`prod-fin-srv-01`). An attacker who "breaks in" lands in a terminal that feels real, while everything they do is
 watched live by the defender. **Nothing the attacker types is ever executed**: the shell is a simulation.
 
+## Problem statement coverage (PS-CYB-03)
+
+Every requirement in the statement maps to one feature, one place in the code and one check. The suggested stack
+(isolated containers, deception / honeypots, canary tokens) is exactly what is used.
+
+| PS requirement | Where it is met | How it is checked |
+|---|---|---|
+| Convincing fake systems: an exposed admin login and a tempting database link | Fake admin portal at `/admin` with a fake database-admin link, and a web terminal on `prod-fin-srv-01` (`frontend/src/portal`) | `scripts/tests/phase3_fs_seed_check.py`, `tools/attacker_sim.py` |
+| Responds like a real server | Virtual shell with a cache-then-LLM Dungeon Master and a per-session world (`backend/middleware/dungeon_master.py`, `shellcore.py`, `vfs.py`) | `phase3_shell_unit.py`, `phase3_shell_fuzz.py`, `phase3_llm_unit.py` |
+| 100% sealed | Attacker input is never executed; decoy container has no network, a read-only filesystem and no capabilities (`docker-compose.yml`) | `phase3_ghost_unit.py`, no-exec check in CI |
+| Wastes their time safely | Tarpit with depth-scaled latency on heavy commands only (`backend/middleware/tarpit.py`) | `phase4_unit.py` |
+| Records every move and replays every command | `events` table plus session replay timeline and terminal mirror on the dashboard | `ui_session_story.test.mjs`, `ui_case_story.test.mjs` |
+| Tracks a bait file they downloaded | Canary tokens in bait files and a fake credential that alerts when used (`backend/middleware/canaries.py`) | `phase4_unit.py` |
+| Live dashboard alerts the defender instantly | WebSocket live feed, canary alert banner and attacker dossier (`backend/ws_manager.py`, `frontend/src/dashboard`) | `ui_dashboard_state.test.mjs` |
+| One-click block rule for the real firewall | Auto-Vaccination drafts an Nginx rule, an IP deny and a copyable `iptables` line that the defender approves (`backend/middleware/vaccinator.py`) | `phase4_unit.py` |
+
+The Overview, session story and guided demo further down are views over the same recorded events. They exist to make
+the live alert, replay and block-rule flow easy to read and to demonstrate; they add no new attack surface.
+
 ## What it does
 
 | Idea | How it works |
