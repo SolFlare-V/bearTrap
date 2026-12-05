@@ -26,6 +26,18 @@ import pipeline
 
 log = logging.getLogger("beartrap.autovax")
 
+# Harmless sample requests, one per attack class, used to show the gateway really refuses the attack once the rule is live.
+# They are fixed strings (never attacker text) and only ever sent to the gateway's own address.
+SAMPLES: dict[str, str] = {
+    "SQLI": "/?q=union%20select%201",
+    "XSS": "/?q=%3Cscript%3E",
+    "PATH_TRAVERSAL": "/?f=%2e%2e%2fetc%2fpasswd",
+    "REVERSE_SHELL": "/?c=/dev/tcp/10.0.0.1/4444",
+    "RCE": "/?c=wget%20http://x",
+}
+VERIFY_TRIES = 6
+VERIFY_WAIT_S = 1.5
+
 DEFAULT_TTL_S = 24 * 3600
 BROAD_TTL_S = 6 * 3600
 BROAD_TOKEN_LEN = 4          # a signature alternative this short matches a lot of traffic
@@ -88,12 +100,14 @@ def decide(rule: dict[str, Any], *, enabled: bool, applied_last_hour: int, cap_p
 class AutoVaccinator:
     """Applies, holds, renews and expires rules. Runs in the background so the attacker's command is never delayed."""
 
-    def __init__(self, *, pool: Any, hub: Any, vaccinator: Any, enabled_default: bool, cap_per_hour: int) -> None:
+    def __init__(self, *, pool: Any, hub: Any, vaccinator: Any, enabled_default: bool, cap_per_hour: int,
+                 probe_base: str | None = None) -> None:
         self.pool = pool
         self.hub = hub
         self.vaccinator = vaccinator
         self.enabled_default = enabled_default
         self.cap = cap_per_hour
+        self.probe_base = probe_base.rstrip("/") if probe_base else None
         self._tasks: set[asyncio.Task[None]] = set()
         self._sweeper: asyncio.Task[None] | None = None
 
@@ -152,6 +166,7 @@ class AutoVaccinator:
             if updated:
                 await self.hub.broadcast("rule_updated", rule.get("session_id") or "", updated)
             return
+        before = await self._probe(rule)
         applied = await database.list_applied_rules(self.pool)
         candidate = [r for r in applied if r["id"] != rule["id"]] + [rule]
         ok, message = await self.vaccinator.apply_ruleset(candidate)
@@ -166,12 +181,56 @@ class AutoVaccinator:
         await self.audit(rule["id"], "auto_apply", "engine", f"{rule['attack']} rule applied, expires in {decision.ttl_s // 3600} h")
         await self.hub.broadcast("rule_updated", rule.get("session_id") or "", updated)
         await self.hub.broadcast("defence_activity", rule.get("session_id") or "", {"kind": "auto_apply", "rule": updated, "message": message})
+        if before is not None:
+            task = asyncio.create_task(self._safe(self._verify(rule, before)))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
         if session:
             await pipeline.record_and_broadcast(
                 self.pool, self.hub, session, event_type="DEFENDER_ACTION",
                 input_payload=f"Auto-applied vaccination rule #{rule['id']} ({rule['attack']})", response_text=message,
                 source="STATIC", started_monotonic=0.0, latency_ms=0, mitre_id="T0000", mitre_name="Defender Response",
             )
+
+    # ---- the "before and after" check
+    def _sample_for(self, rule: dict[str, Any]) -> str | None:
+        """A fixed sample for this attack class, but only if the rule's own pattern would match it."""
+        sample = SAMPLES.get(str(rule.get("attack")))
+        if not sample or not self.probe_base:
+            return None
+        try:
+            matches = re.search(rule.get("signature") or "", sample, re.IGNORECASE)
+        except re.error:
+            return None
+        return sample if matches else None
+
+    async def _probe(self, rule: dict[str, Any]) -> int | None:
+        """Status the gateway gives the sample request now (None when there is nothing to check)."""
+        sample = self._sample_for(rule)
+        if sample is None:
+            return None
+        try:
+            import httpx  # local import: the unit tests run without a gateway
+
+            async with httpx.AsyncClient(timeout=4.0, follow_redirects=False) as client:
+                return (await client.get(self.probe_base + sample, headers={"User-Agent": "beartrap-gateway-check"})).status_code
+        except Exception:
+            return None
+
+    async def _verify(self, rule: dict[str, Any], before: int) -> None:
+        """The gateway reloads a moment after the rule is written; ask again until it refuses, then report both codes."""
+        after: int | None = None
+        for _ in range(VERIFY_TRIES):
+            await asyncio.sleep(VERIFY_WAIT_S)
+            after = await self._probe(rule)
+            if after == 403:
+                break
+        if after is None:
+            return
+        ok = after == 403
+        text = f"Gateway check, {rule['attack']}: sample request {before} before, {after} after" + (" (blocked)" if ok and before != 403 else " (already refused by an earlier rule)" if ok else " (not blocked yet)")
+        await self.audit(rule["id"], "verify", "engine", text)
+        await self.hub.broadcast("defence_activity", rule.get("session_id") or "", {"kind": "verified", "rule": rule, "before": before, "after": after, "message": text})
 
     async def renew(self, rule: dict[str, Any]) -> None:
         """The same attack came again: keep its auto rule alive (only touches auto rules that are live)."""

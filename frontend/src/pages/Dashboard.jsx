@@ -402,7 +402,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
           const r = p.rule || {};
           setDefenceToast({
             id: `${r.id}-${p.kind}-${Date.now()}`,
-            text: p.kind === 'auto_apply' ? `Rule auto-applied: ${r.attack} (#${r.id}). Undo is on the Vaccines tab.` : `Rule #${r.id} expired and was removed.`,
+            text: p.kind === 'verified' ? p.message : p.kind === 'auto_apply' ? `Rule auto-applied: ${r.attack} (#${r.id}). Undo is on the Vaccines tab.` : `Rule #${r.id} expired and was removed.`,
           });
           return;
         }

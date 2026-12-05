@@ -218,6 +218,21 @@ async def main() -> int:
     await av.process(_snapshot(RULES[6]), None)
     check(RULES[6]["status"] == "APPLIED", "after resume the waiting rule applies")
 
+    print("== 4. Before and after check")
+    avp = autovax.AutoVaccinator(pool=None, hub=hub, vaccinator=vac, enabled_default=True, cap_per_hour=50, probe_base="http://gateway.invalid")
+    sql = {"id": 70, "attack": "SQLI", "signature": "(union.+select|1=1)", "session_id": None}
+    check(avp._sample_for(sql) is not None, "a fixed sample is chosen when the rule would match it")
+    check(avp._sample_for({"id": 71, "attack": "SQLI", "signature": "(nomatch)"}) is None, "no check when the rule would not match its sample")
+    check(av._sample_for(sql) is None, "no check when no gateway address is configured")
+    codes = iter([403])
+    async def fake_probe(rule):
+        return next(codes)
+    avp._probe = fake_probe
+    autovax.VERIFY_WAIT_S = 0
+    n_audit = len(AUDIT)
+    await avp._verify(sql, 200)
+    check(any(a["action"] == "verify" and "200 before, 403 after" in a["detail"] for a in AUDIT[n_audit:]), "the audit records 200 before and 403 after")
+    check(any(k == "defence_activity" and p.get("after") == 403 for k, p in hub.messages), "the dashboard is told the gateway now refuses it")
     print(f"\nRESULT: {passed} passed, {failed} failed")
     return 1 if failed else 0
 

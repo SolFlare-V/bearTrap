@@ -75,6 +75,7 @@ async def lifespan(app: FastAPI):
     app.state.autovax = AutoVaccinator(
         pool=app.state.pool, hub=app.state.hub, vaccinator=app.state.vaccinator,
         enabled_default=settings.auto_apply, cap_per_hour=settings.auto_apply_per_hour,
+        probe_base=settings.gateway_probe_url or None,
     )
     app.state.autovax.start_sweeper()
     await canaries.ensure_planted_credentials(app.state.pool)

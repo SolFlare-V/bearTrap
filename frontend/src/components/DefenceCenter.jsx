@@ -8,6 +8,7 @@ const ACTION_LABEL = {
   hold: 'Held for review',
   failed: 'Gateway refused',
   expire: 'Expired and removed',
+  verify: 'Gateway check',
   approve: 'Approved by a person',
   undo: 'Rolled back by a person',
   pause: 'Auto-apply paused',
@@ -28,6 +29,14 @@ export function expiresIn(iso, now = Date.now()) {
   if (min < 90) return `in ${min} min`;
   return `in ${Math.round(min / 60)} h`;
 }
+
+const LAYERS = [
+  ['Decoy', 'Looks real, runs nothing, and keeps the attacker busy while we watch.'],
+  ['Model guard', 'Attacker text never steers the AI and secrets never reach it.'],
+  ['Detect', 'Techniques are tagged to MITRE and canaries show what was stolen.'],
+  ['Auto-vaccinate', 'A tested rule blocks the attack at the gateway, with expiry and undo.'],
+  ['Your servers', 'Export rules, detections and a checklist to protect the real ones.'],
+];
 
 function download(name, text, type = 'text/plain') {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -180,6 +189,17 @@ export default function DefenceCenter({ rules = [], onUnauthorized, onUndo }) {
         </div>
       </div>
 
+      <div className="mt-4 border-t border-deck-600 pt-3">
+        <p className="text-[13px] font-medium uppercase tracking-wide text-cloud-3">How the layers fit together</p>
+        <ol className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-5" aria-label="Defence layers">
+          {LAYERS.map(([name, text], i) => (
+            <li key={name} className="rounded-sm bg-deck-800 px-3 py-2">
+              <p className="font-boardc text-[15px] font-semibold text-hi">{i + 1}. {name}</p>
+              <p className="mt-0.5 text-[13.5px] text-cloud-2">{text}</p>
+            </li>
+          ))}
+        </ol>
+      </div>
       <div className="mt-4 border-t border-deck-600 pt-3">
         <p className="text-[13px] font-medium uppercase tracking-wide text-cloud-3">Take it to your real servers</p>
         <div className="mt-2 flex flex-wrap gap-2">
