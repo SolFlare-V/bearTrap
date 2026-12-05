@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import DefenceCenter from '@/components/DefenceCenter.jsx';
 
 const STATUS_META = {
   PENDING: { label: 'Pending approval', cls: 'bg-fill-amber text-strip-ink' },
@@ -53,6 +54,7 @@ export default function VaccinePanel({
   onApprove,
   onUndo,
   onRefresh,
+  onUnauthorized,
 }) {
   const [busyId, setBusyId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
@@ -110,11 +112,13 @@ export default function VaccinePanel({
         <MetricTile label="Rules enforced" value={mRules.applied_rules ?? 0} sub={`${mRules.pending_rules ?? 0} pending`} />
       </div>
 
+      <DefenceCenter rules={rules} onUnauthorized={onUnauthorized} onUndo={onUndo} />
+
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-boardc text-2xl font-semibold text-hi">Auto-Vaccination Rules</h3>
           <p className="text-[15px] text-cloud-2">
-            Detected attack techniques are drafted as escaped Nginx rules. Nothing blocks until you approve and <code className="font-board text-[13.5px] text-cloud">nginx -t</code> passes.
+            Detected attack techniques are drafted as escaped Nginx rules. A rule goes live by itself only after it passes the normal-traffic test and <code className="font-board text-[13.5px] text-cloud">nginx -t</code>; anything else waits here for you.
           </p>
         </div>
         {onRefresh && (
@@ -167,6 +171,12 @@ export default function VaccinePanel({
                     <span className={`rounded-sm px-2 py-0.5 text-[13px] font-bold ${st.cls}`}>
                       {st.label}
                     </span>
+                    {rule.auto && rule.status === 'APPLIED' && (
+                      <span className="rounded-sm bg-deck-700 px-2 py-0.5 text-[13px] font-semibold text-cloud">Automatic</span>
+                    )}
+                    {rule.hold_reason && rule.status === 'PENDING' && (
+                      <span className="text-[13.5px] text-cloud-2">Held: {rule.hold_reason}</span>
+                    )}
                     {rule.session_id && (
                       <span className="font-board text-[13px] text-cloud-3">
                         session {rule.session_id.slice(0, 8)}

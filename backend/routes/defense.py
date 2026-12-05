@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 import database
+from middleware import defense_bundle
 
 
 class AutoApplyRequest(BaseModel):
@@ -35,5 +36,13 @@ def build_router(require_defender: Callable[..., None]) -> APIRouter:
         pool = request.app.state.pool
         rules = [r for r in await database.list_rules(pool, limit=200) if r.get("auto") or r.get("hold_reason")]
         return {"status": await request.app.state.autovax.status(), "audit": await database.list_audit(pool, limit), "rules": rules}
+
+    @router.get("/bundle")
+    async def bundle(request: Request) -> dict[str, Any]:
+        """Rules, detections, watchlist and checklist a real server can use. Text only; nothing is deployed from here."""
+        pool = request.app.state.pool
+        rules = await database.list_rules(pool, limit=300)
+        burned = await database.list_burned_credentials(pool)
+        return defense_bundle.build(rules, burned)
 
     return router

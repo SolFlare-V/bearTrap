@@ -585,6 +585,17 @@ async def trigger_credential_canary(
     return _serialize_row(row) if row else None
 
 
+async def list_burned_credentials(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+    """Honeytoken credentials an attacker actually used (the secrets are the trap's own fake values)."""
+    rows = await pool.fetch(
+        """
+        SELECT placement, filename, secret, hit_ip, hit_at FROM canaries
+        WHERE kind = 'CREDENTIAL' AND triggered = TRUE ORDER BY hit_at DESC LIMIT 100
+        """
+    )
+    return [_serialize_row(r) for r in rows]
+
+
 async def list_canaries(
     pool: asyncpg.Pool,
     *,

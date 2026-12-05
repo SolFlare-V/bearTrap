@@ -53,6 +53,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
   const [rules, setRules] = useState([]);
   const [metrics, setMetrics] = useState(null);
   const [canaryAlerts, setCanaryAlerts] = useState([]);
+  const [defenceToast, setDefenceToast] = useState(null);
   const [profiles, setProfiles] = useState({}); // session id -> { actor, confidence, reason }
   const dismissedAlertsRef = useRef(new Set());
   const ackInitRef = useRef(false);
@@ -393,6 +394,16 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
             return copy;
           });
           fetch('/api/metrics', FETCH_OPTS).then((r) => (r.ok ? r.json() : null)).then((d) => d && setMetrics(d)).catch(() => {});
+          return;
+        }
+
+        if (msg.type === 'defence_activity') {
+          const p = msg.payload || {};
+          const r = p.rule || {};
+          setDefenceToast({
+            id: `${r.id}-${p.kind}-${Date.now()}`,
+            text: p.kind === 'auto_apply' ? `Rule auto-applied: ${r.attack} (#${r.id}). Undo is on the Vaccines tab.` : `Rule #${r.id} expired and was removed.`,
+          });
           return;
         }
 
@@ -766,6 +777,14 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
         </aside>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {defenceToast && (
+            <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-sig-ok/50 bg-sig-ok/15 px-5 py-2 text-[15px] font-medium text-sig-ok">
+              <span>{defenceToast.text}</span>
+              <button type="button" onClick={() => setDefenceToast(null)} className="rounded border border-sig-ok/50 px-2.5 py-0.5 text-[13.5px] hover:bg-sig-ok/20">
+                Dismiss
+              </button>
+            </div>
+          )}
           <CanaryAlert
             alerts={canaryAlerts}
             onFocusSession={(sid) => {
@@ -915,6 +934,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
               onApprove={handleApproveRule}
               onUndo={handleUndoRule}
               onRefresh={fetchInitialState}
+              onUnauthorized={handleUnauthorized}
             />
           )}
           </ViewBoundary>
