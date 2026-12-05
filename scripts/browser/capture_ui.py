@@ -31,7 +31,7 @@ with sync_playwright() as p:
     dash.screenshot(path=f"{OUT}/d0_dash_login.png")
     dash.fill("#access-token", TOKEN)
     dash.click("button[type=submit]")
-    expect(dash.get_by_text("Live Event Telemetry")).to_be_visible(timeout=10000)
+    expect(dash.get_by_text("Live attack map")).to_be_visible(timeout=10000)
     time.sleep(1.0)
     dash.screenshot(path=f"{OUT}/d1_dash_before.png")
 
@@ -84,7 +84,7 @@ with sync_playwright() as p:
     mdash.goto(DASH)
     mdash.fill("#access-token", TOKEN)
     mdash.click("button[type=submit]")
-    expect(mdash.get_by_text("Live Event Telemetry")).to_be_visible(timeout=10000)
+    expect(mdash.get_by_text("Live attack map")).to_be_visible(timeout=10000)
     time.sleep(1.0)
     mdash.screenshot(path=f"{OUT}/m_dash_in.png")
     over = mdash.evaluate("document.documentElement.scrollWidth - window.innerWidth")

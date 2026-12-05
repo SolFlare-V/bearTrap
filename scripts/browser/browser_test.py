@@ -87,7 +87,7 @@ with sync_playwright() as p:
     def right_token():
         dash.fill("#access-token", TOKEN)
         dash.click("button[type=submit]")
-        expect(dash.get_by_text("Live Event Telemetry")).to_be_visible(timeout=10000)
+        expect(dash.get_by_text("Live attack map")).to_be_visible(timeout=10000)
     step(dash, "correct token opens the dashboard", right_token)
     step(dash, "dashboard WebSocket reaches LIVE state",
          lambda: expect(dash.get_by_text("LIVE", exact=False).first).to_be_visible(timeout=10000))
