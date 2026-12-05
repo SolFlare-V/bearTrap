@@ -130,7 +130,7 @@ export default function InvestigationView({ session, onOpenTab, onUnauthorized }
   const live = isObj(dossier?.session) ? dossier.session : session;
   const profile = isObj(dossier?.profile) ? dossier.profile : { actor: session.actor || 'UNKNOWN', confidence: null };
   const verdict = text(dossier?.verdict || session.verdict) || null;
-  const actorName = ACTOR_NAME[profile.actor] || 'Not classified yet';
+  const actorName = (profile.tool_assisted && profile.actor === 'HUMAN_OPERATOR' ? 'Human, tool-assisted' : ACTOR_NAME[profile.actor]) || 'Not classified yet';
   const status = live.blocked ? 'Blocked' : live.end_reason ? `Ended (${safe(live.end_reason, 40)})` : 'Active';
   const confidence = Number.isFinite(Number(profile.confidence)) && profile.confidence != null ? Number(profile.confidence) : null;
 

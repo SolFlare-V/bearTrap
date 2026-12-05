@@ -31,7 +31,33 @@ def main() -> int:
 
     # Scanner UA -> AUTOMATED_BOT immediately
     res_ua = profiler.classify_session(few[:1], "sqlmap/1.8")
-    check(res_ua.actor == "AUTOMATED_BOT" and res_ua.confidence >= 80, f"scanner UA -> AUTOMATED_BOT ({res_ua.confidence}%)")
+    check(res_ua.actor == "AUTOMATED_BOT" and res_ua.confidence >= 55, f"scanner UA -> AUTOMATED_BOT hint ({res_ua.confidence}%)")
+    check("hint" in res_ua.reason.lower() or "behaviour" in res_ua.reason.lower(), "UA verdict says it is only a hint")
+
+    # The portal's own auto-request must not count as visitor activity
+    auto = [{"type": "HTTP_PROBE", "input": "GET /api/v1/console/overview", "gap_ms": 5} for _ in range(8)]
+    res_auto = profiler.classify_session(auto, "Mozilla/5.0")
+    check(res_auto.actor == "UNKNOWN", f"portal auto-requests ignored (got {res_auto.actor})")
+
+    # A person using curl at human speed is a tool-assisted human, not a bot
+    slow_curl = [
+        {"type": "SHELL_CMD", "input": c, "gap_ms": g}
+        for c, g in (("whoami", 1500), ("sl", 2100), ("ls -la", 1800), ("cat notes.txt", 2600), ("sudo -l", 1700))
+    ]
+    res_tool = profiler.classify_session(slow_curl, "curl/8.5.0")
+    check(res_tool.actor == "HUMAN_OPERATOR" and res_tool.tool_assisted and res_tool.label == "Human, tool-assisted",
+          f"human cadence with curl UA -> tool-assisted human ({res_tool.actor}, {res_tool.label})")
+
+    # Tarpit delay is subtracted: 2000 ms between events with a 1900 ms delay is a 100 ms (bot) gap
+    delayed = [
+        {"type": "SHELL_CMD", "input": c, "created_at": f"2026-01-01T00:00:{i * 2:02d}+00:00", "delay_ms": 1900}
+        for i, c in enumerate(("whoami", "id", "uname", "ls", "ps", "w"))
+    ]
+    check(profiler.think_gaps(delayed) == [100] * 5, f"tarpit delay not counted as think time ({profiler.think_gaps(delayed)})")
+
+    # Derived markers and defender events never count as visitor events
+    noise = [{"type": t, "input": "x", "gap_ms": 0} for t in ("MILESTONE", "DEFENDER_ACTION", "PERSISTENCE", "CRED_USE", "CANARY_HIT")]
+    check(profiler.classify_session(noise, "").actor == "UNKNOWN", "derived/defender events ignored by profiler")
 
     # Fast uniform burst (>= 5 events) -> AUTOMATED_BOT
     bot_events = [{"type": "SHELL_CMD", "input": c, "gap_ms": 40} for c in ("whoami", "id", "uname", "ls", "cat /etc/passwd", "ps")]

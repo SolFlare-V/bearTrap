@@ -623,7 +623,13 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
   const focusCocked = focus ? isCocked(focus) : false;
   const focusProfile = focus ? profiles[focus.id] : null;
   const focusActorBase =
-    focus?.actor === 'AUTOMATED_BOT' ? 'Bot' : focus?.actor === 'HUMAN_OPERATOR' ? 'Human operator' : 'Not classified yet';
+    focusProfile?.tool_assisted && focus?.actor === 'HUMAN_OPERATOR'
+      ? 'Human, tool-assisted'
+      : focus?.actor === 'AUTOMATED_BOT'
+        ? 'Bot'
+        : focus?.actor === 'HUMAN_OPERATOR'
+          ? 'Human operator'
+          : 'Not classified yet';
   const focusActor =
     focusProfile?.confidence && focus?.actor && focus.actor !== 'UNKNOWN'
       ? `${focusActorBase} (${focusProfile.confidence}%)`
@@ -776,8 +782,11 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
                   <p className="text-[14px] text-cloud-3">{selectedSessionId ? 'Watching' : 'Most recent'}</p>
                   <p className="font-boardc text-[24px] font-semibold leading-tight text-hi">{focus.ip}</p>
                   <p className="text-[15px] text-cloud-2">
-                    {focusActor}, {focus.surface === 'TERMINAL' ? 'in the terminal' : 'on the portal'}, depth{' '}
+                    <span title={focusProfile?.reason || undefined}>{focusActor}</span>, {focus.surface === 'TERMINAL' ? 'in the terminal' : 'on the portal'}, depth{' '}
                     <span className="font-semibold text-sig-amber">{focus.depth ?? 0}</span>
+                    {focusProfile?.reason && focus.actor !== 'UNKNOWN' && (
+                      <span className="text-cloud-3"> (why: {focusProfile.reason})</span>
+                    )}
                     {focus.visits > 1 && <span className="text-sig-amber">, returning visitor (visit {focus.visits})</span>}
                     {focus.blocked && <span className="ml-2 rounded-sm bg-fill-bot px-1.5 py-px text-[12.5px] font-bold text-strip-ink">BLOCKED</span>}
                     {!focus.blocked && focus.end_reason && (

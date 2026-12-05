@@ -332,7 +332,7 @@ async def _post_event_intelligence(
         )
 
     # 3. Live bot-vs-human profiling
-    ev_rows = await database.list_session_events_ordered(pool, sid, limit=60)
+    ev_rows = await database.list_session_events_ordered(pool, sid, limit=60, latest=True)
     prof = profiler.classify_session(ev_rows, session.get("user_agent"))
     prev_actor = session.get("actor", "UNKNOWN")
     if prof.actor != prev_actor:
@@ -342,13 +342,7 @@ async def _post_event_intelligence(
         await hub.broadcast(
             "profile_updated",
             sid,
-            {
-                "actor": prof.actor,
-                "confidence": prof.confidence,
-                "reason": prof.reason,
-                "median_gap_ms": prof.median_gap_ms,
-                "typos": prof.typos,
-            },
+            prof.as_dict(),
         )
 
 
@@ -864,13 +858,7 @@ async def api_session_dossier(session_id: str) -> dict[str, Any]:
     )
     return {
         "session": session,
-        "profile": {
-            "actor": prof.actor,
-            "confidence": prof.confidence,
-            "reason": prof.reason,
-            "median_gap_ms": prof.median_gap_ms,
-            "typos": prof.typos,
-        },
+        "profile": prof.as_dict(),
         "verdict": verdict,
         "milestones": milestones,
         "canaries": can_rows,

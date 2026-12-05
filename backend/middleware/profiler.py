@@ -3,6 +3,9 @@
 Classifies sessions heuristically as AUTOMATED_BOT, HUMAN_OPERATOR, or UNKNOWN
 with a confidence percentage (0-100), and maps commands/events to MITRE ATT&CK
 techniques using a curated dictionary with an optional cached LLM fallback.
+
+The User-Agent is only a hint. Behaviour (timing, typos, scripted payloads) decides once enough events exist, so a
+person driving curl or Burp is labelled "human, tool-assisted" rather than "bot". Everything here is a heuristic.
 """
 from __future__ import annotations
 
@@ -12,7 +15,8 @@ import os
 import re
 import statistics
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any
 
 log = logging.getLogger("beartrap.profiler")
@@ -34,13 +38,75 @@ _TYPO_TOKENS = frozenset({
 _WRAPPER_CMDS = frozenset({"sudo", "time", "nohup", "nice", "timeout", "env", "command"})
 
 
+# Events that are not attacker input: dashboard actions and the engine's own derived markers.
+NON_ACTOR_TYPES = frozenset({"DEFENDER_ACTION", "MILESTONE", "PERSISTENCE", "CRED_USE", "CANARY_HIT"})
+# The portal page fetches this by itself on load; it says nothing about who is behind the keyboard.
+_PORTAL_AUTO_INPUTS = ("GET /api/v1/console/overview",)
+MIN_EVENTS = 5
+MAX_GAP_MS = 10 * 60 * 1000  # a longer pause is a break, not a typing rhythm
+
+
 @dataclass(frozen=True)
 class ProfileResult:
-    actor: str          # UNKNOWN | AUTOMATED_BOT | HUMAN_OPERATOR
+    actor: str          # UNKNOWN | AUTOMATED_BOT | HUMAN_OPERATOR (the stored values; the schema allows only these)
     confidence: int     # 0..100
     reason: str
     median_gap_ms: int | None = None
     typos: int = 0
+    tool_assisted: bool = False  # a human whose requests carry a scanner/tool User-Agent
+
+    @property
+    def label(self) -> str:
+        if self.actor == "HUMAN_OPERATOR":
+            return "Human, tool-assisted" if self.tool_assisted else "Human operator"
+        if self.actor == "AUTOMATED_BOT":
+            return "Automated bot"
+        return "Not classified yet"
+
+    def as_dict(self) -> dict[str, Any]:
+        out = asdict(self)
+        out["label"] = self.label
+        return out
+
+
+def is_actor_event(event: dict[str, Any]) -> bool:
+    """True for events that reflect what the visitor did (not defender actions, derived markers or portal self-requests)."""
+    if event.get("type") in NON_ACTOR_TYPES:
+        return False
+    if event.get("type") == "HTTP_PROBE" and str(event.get("input") or "").strip() in _PORTAL_AUTO_INPUTS:
+        return False
+    return True
+
+
+def _ts_ms(value: Any) -> float | None:
+    if isinstance(value, datetime):
+        return value.timestamp() * 1000
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000
+        except ValueError:
+            return None
+    return None
+
+
+def think_gaps(events: list[dict[str, Any]]) -> list[int]:
+    """Gaps in ms between consecutive visitor events, measured after the previous reply was delivered, so the tarpit
+    delay we added is not counted as the visitor's own typing time. Falls back to the stored gap_ms."""
+    gaps: list[int] = []
+    prev: dict[str, Any] | None = None
+    for ev in events:
+        if prev is not None:
+            prev_delay = float(prev.get("delay_ms") or 0)
+            a, b = _ts_ms(prev.get("created_at")), _ts_ms(ev.get("created_at"))
+            gap: float | None = None
+            if a is not None and b is not None:
+                gap = b - a - prev_delay
+            elif ev.get("gap_ms") is not None:
+                gap = float(ev["gap_ms"]) - prev_delay
+            if gap is not None and 0 <= gap <= MAX_GAP_MS:
+                gaps.append(int(gap))
+        prev = ev
+    return gaps
 
 
 def _count_typos(inputs: list[str]) -> int:
@@ -61,34 +127,28 @@ def _is_scripted_line(raw: str) -> bool:
 
 
 def classify_session(events: list[dict[str, Any]], user_agent: str | None = None) -> ProfileResult:
-    """Heuristic bot-vs-human classifier over session events and User-Agent.
+    """Heuristic bot-vs-human classifier over visitor events and the User-Agent (a hint only).
 
-    Returns UNKNOWN until at least 5 attacker events are observed, unless an
-    explicit automation/scanner User-Agent is present.
+    Until MIN_EVENTS visitor events exist the result is low confidence; after that behaviour decides, and a tool
+    User-Agent with human behaviour is reported as a tool-assisted human.
     """
     ua = (user_agent or "").strip()
-    attacker_events = [
-        e for e in events
-        if e.get("type") not in ("DEFENDER_ACTION", "MILESTONE")
-    ]
-    n = len(attacker_events)
-    gaps = [
-        int(e["gap_ms"]) for e in attacker_events
-        if e.get("gap_ms") is not None and int(e["gap_ms"]) >= 0
-    ]
-    inputs = [str(e.get("input") or "") for e in attacker_events]
+    ua_match = _BOT_UA_RE.search(ua)
+    actor_events = [e for e in events if is_actor_event(e)]
+    n = len(actor_events)
+    gaps = think_gaps(actor_events)
+    inputs = [str(e.get("input") or "") for e in actor_events]
     typos = _count_typos(inputs)
     scripted = sum(1 for inp in inputs if _is_scripted_line(inp))
     med_gap = int(statistics.median(gaps)) if gaps else None
 
-    if _BOT_UA_RE.search(ua):
-        matched = _BOT_UA_RE.search(ua).group(1)
-        conf = min(98, 86 + min(12, n * 2))
-        return ProfileResult("AUTOMATED_BOT", conf, f"Scanner/script User-Agent ({matched})", med_gap, typos)
-
-    if n < 5:
-        # Insufficient timing samples without a scanner UA -> stay UNKNOWN.
-        return ProfileResult("UNKNOWN", min(40, n * 8), f"Collecting samples ({n}/5 events)", med_gap, typos)
+    if n < MIN_EVENTS:
+        if ua_match:
+            return ProfileResult(
+                "AUTOMATED_BOT", min(70, 55 + n * 3),
+                f"Tool User-Agent ({ua_match.group(1)}); waiting for behaviour ({n}/{MIN_EVENTS} events)", med_gap, typos,
+            )
+        return ProfileResult("UNKNOWN", min(40, n * 8), f"Collecting samples ({n}/{MIN_EVENTS} events)", med_gap, typos)
 
     bot_score = 0
     human_score = 0
@@ -122,11 +182,13 @@ def classify_session(events: list[dict[str, Any]], user_agent: str | None = None
         bot_score += 30
         reasons.append("chained automation payloads")
 
-    # Interactive multi-step sessions (psql, sudo, nano, portal+terminal) lean human
-    if any(e.get("type") in ("PERSISTENCE", "FILE_DOWNLOAD", "CRED_USE") for e in attacker_events):
-        human_score += 15
+    if any(e.get("type") == "FILE_DOWNLOAD" for e in actor_events):
+        human_score += 10
 
-    if "mozilla/" in ua.lower() and not _BOT_UA_RE.search(ua):
+    if ua_match:
+        bot_score += 20
+        reasons.append(f"tool User-Agent ({ua_match.group(1)}), a hint only")
+    elif "mozilla/" in ua.lower():
         human_score += 10
 
     diff = abs(bot_score - human_score)
@@ -135,8 +197,12 @@ def classify_session(events: list[dict[str, Any]], user_agent: str | None = None
         return ProfileResult("AUTOMATED_BOT", conf, "; ".join(reasons) or "Automated timing signature", med_gap, typos)
     if human_score > bot_score and human_score >= 30:
         conf = max(55, min(96, 55 + diff))
-        return ProfileResult("HUMAN_OPERATOR", conf, "; ".join(reasons) or "Interactive human cadence", med_gap, typos)
-
+        return ProfileResult(
+            "HUMAN_OPERATOR", conf, "; ".join(reasons) or "Interactive human cadence", med_gap, typos,
+            tool_assisted=bool(ua_match),
+        )
+    if ua_match:
+        return ProfileResult("AUTOMATED_BOT", 55, "; ".join(reasons) or "Tool User-Agent, no human signals", med_gap, typos)
     return ProfileResult("UNKNOWN", 45, "Mixed or inconclusive signals", med_gap, typos)
 
 

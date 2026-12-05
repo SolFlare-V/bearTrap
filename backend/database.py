@@ -177,9 +177,10 @@ async def log_event(
     row = await pool.fetchrow(
         """
         WITH prev AS (
-            SELECT GREATEST(0, ROUND(EXTRACT(EPOCH FROM (now() - created_at)) * 1000))::int AS gap
+            SELECT GREATEST(0, ROUND(EXTRACT(EPOCH FROM (now() - created_at)) * 1000) - COALESCE(delay_ms, 0))::int AS gap
             FROM events
             WHERE session_id = $1::uuid
+              AND type NOT IN ('DEFENDER_ACTION', 'MILESTONE', 'PERSISTENCE', 'CRED_USE', 'CANARY_HIT')
             ORDER BY id DESC
             LIMIT 1
         ), ins AS (
@@ -437,15 +438,21 @@ async def list_session_events_ordered(
     session_id: str,
     *,
     limit: int = 500,
+    latest: bool = False,
 ) -> list[dict[str, Any]]:
+    """Session events oldest-first. With latest=True the newest `limit` events are returned (still oldest-first)."""
+    inner = "ORDER BY id DESC" if latest else "ORDER BY id ASC"
     rows = await pool.fetch(
-        """
-        SELECT id, session_id, type, input, response, source, command_class,
-               latency_ms, delay_ms, mitre_id, mitre_name, gap_ms, created_at
-        FROM events
-        WHERE session_id = $1::uuid
+        f"""
+        SELECT * FROM (
+            SELECT id, session_id, type, input, response, source, command_class,
+                   latency_ms, delay_ms, mitre_id, mitre_name, gap_ms, created_at
+            FROM events
+            WHERE session_id = $1::uuid
+            {inner}
+            LIMIT $2
+        ) recent
         ORDER BY id ASC
-        LIMIT $2
         """,
         session_id,
         max(1, min(limit, 1000)),

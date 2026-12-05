@@ -154,11 +154,12 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
             </span>
           </div>
           <p className="mt-2 font-boardc text-2xl font-bold text-hi">
-            {profile.actor === 'AUTOMATED_BOT'
-              ? 'Automated Bot'
-              : profile.actor === 'HUMAN_OPERATOR'
-                ? 'Human Operator'
-                : 'Unclassified'}
+            {profile.label ||
+              (profile.actor === 'AUTOMATED_BOT'
+                ? 'Automated Bot'
+                : profile.actor === 'HUMAN_OPERATOR'
+                  ? 'Human Operator'
+                  : 'Unclassified')}
             <span className="ml-2 font-board text-base font-semibold text-sig-amber">{profile.confidence ?? 0}%</span>
           </p>
           <p className="mt-1 text-[14.5px] text-cloud-2">
