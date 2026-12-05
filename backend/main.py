@@ -33,6 +33,7 @@ from middleware.dungeon_master import DB_SYSTEM_PROMPT, SYSTEM_PROMPT, DungeonMa
 from middleware.llm_adapter import build_router
 from middleware.vaccinator import Vaccinator, build_iptables_snippet, is_allowlisted_ip
 from middleware.vfs import Seed
+from routes import decoys as decoy_routes
 from routes import demo as demo_routes
 from ws_manager import DashboardHub
 
@@ -1142,3 +1143,13 @@ async def ws_dashboard(websocket: WebSocket) -> None:
 
 app.include_router(DEFENDER_ROUTER)
 app.include_router(demo_routes.build_router(require_defender))
+app.include_router(
+    decoy_routes.build_router(
+        decoy_routes.DecoyContext(
+            settings=settings,
+            resolve_session=_resolve_or_create_portal_session,
+            set_cookie=lambda res, sid, req: _set_decoy_cookie(res, sid, authenticated=False, secure=cookie_secure(req)),
+            post_intel=_post_event_intelligence,
+        )
+    )
+)

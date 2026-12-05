@@ -306,6 +306,8 @@ term_ws.send_text(json.dumps({"cmd": "whoami"}))
 help_reply = term_ws.recv_text(3.0)
 assert_true("admin" in help_reply, "whoami is answered by the Phase 3 shell")
 dash_msg2 = json.loads(dash_ws.recv_text(1.0))
+while dash_msg2.get("type") != "event":  # profile_updated / milestone messages can arrive in between
+    dash_msg2 = json.loads(dash_ws.recv_text(1.0))
 assert_true(dash_msg2["payload"].get("gap_ms") is not None, f"second command computes gap_ms ({dash_msg2['payload'].get('gap_ms')} ms)")
 
 term_ws.send_text(json.dumps({"cmd": "exit"}))
