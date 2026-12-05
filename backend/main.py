@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -26,9 +27,9 @@ from defender_auth import (
     defender_request_ok,
     require_defender,
 )
-from middleware import canaries, profiler, sysinfo
+from middleware import canaries, llm_guard, profiler, sysinfo
 from middleware.demo_runner import DemoRunner
-from middleware.dungeon_master import DungeonMaster, attacker_key_for
+from middleware.dungeon_master import DB_SYSTEM_PROMPT, SYSTEM_PROMPT, DungeonMaster, attacker_key_for
 from middleware.llm_adapter import build_router
 from middleware.vaccinator import Vaccinator, build_iptables_snippet, is_allowlisted_ip
 from middleware.vfs import Seed
@@ -59,6 +60,11 @@ async def lifespan(app: FastAPI):
     app.state.dm = DungeonMaster(
         pool=app.state.pool, seed=Seed.load(settings.fs_seed_path), ghost=sysinfo.GhostData(settings.ghost_dir),
         router=router, llm_calls_per_session=settings.llm_calls_per_session,
+        guard=llm_guard.LlmGuard(
+            secrets=(settings.gemini_api_key, settings.dash_token, settings.cookie_secret, _db_password(settings.database_url)),
+            prompts=(SYSTEM_PROMPT, DB_SYSTEM_PROMPT),
+            budget=llm_guard.LlmBudget(settings.llm_per_ip_per_min, settings.llm_global_per_min, settings.llm_daily_cap),
+        ),
     )
     app.state.mitre = profiler.MitreMapper()
     app.state.vaccinator = Vaccinator(exchange_dir=settings.exchange_dir)
@@ -95,6 +101,12 @@ async def _session_sweeper(app: FastAPI) -> None:
             return
         except Exception:
             log.warning("session sweeper error")
+
+
+def _db_password(url: str) -> str:
+    """Password part of a postgres URL (so the scrubber can keep it out of any prompt)."""
+    m = re.match(r"^[a-z+]+://[^:/@]+:([^@]+)@", url or "")
+    return m.group(1) if m else ""
 
 
 async def _warmup_llm(router: Any) -> None:
@@ -761,6 +773,16 @@ async def ws_terminal(websocket: WebSocket, session_id: str) -> None:
                         command_class=reply.command_class, delay_ms=0, latency_ms=0,
                         mitre_id=sub_mid, mitre_name=sub_mname,
                     )
+            if "llm_probing" in reply.notes:
+                # The attacker saw a plain shell error; the defender sees the redacted attempt and why it was stopped.
+                await pipeline.record_and_broadcast(
+                    app.state.pool, app.state.hub, current,
+                    event_type="LLM_PROBING",
+                    input_payload=llm_guard.redact_for_dashboard(cmd_clean),
+                    response_text="Blocked before reaching the model: " + (shell.probe_info or "injection wording"),
+                    source="STATIC", started_monotonic=t0, command_class=reply.command_class, delay_ms=0, latency_ms=0,
+                    mitre_id=None, mitre_name=None,
+                )
             for m in reply.milestones:
                 await app.state.hub.broadcast("milestone", sid, {**m, "ip": current["ip"], "event_id": event["id"]})
 

@@ -52,6 +52,9 @@ class Settings:
     ollama_timeout_s: float = 6.0
     gemini_timeout_s: float = 7.0
     llm_calls_per_session: int = 40
+    llm_per_ip_per_min: int = 20   # model calls one client may cause per minute
+    llm_global_per_min: int = 120  # model calls all clients together may cause per minute
+    llm_daily_cap: int = 3000      # model calls per UTC day (a proxy for spend on the optional Gemini fallback)
     fs_seed_path: str = "/app/data/fs_seed.json"
     demo_mode: bool = False
     ghost_max_age_s: int = 30
@@ -99,6 +102,9 @@ def load_settings() -> Settings:
         ollama_timeout_s=_float_env("OLLAMA_TIMEOUT_S", 6.0),
         gemini_timeout_s=_float_env("GEMINI_TIMEOUT_S", 7.0),
         llm_calls_per_session=int(_float_env("LLM_CALLS_PER_SESSION", 40)),
+        llm_per_ip_per_min=int(_float_env("LLM_PER_IP_PER_MIN", 20)),
+        llm_global_per_min=int(_float_env("LLM_GLOBAL_PER_MIN", 120)),
+        llm_daily_cap=int(_float_env("LLM_DAILY_CAP", 3000)),
         fs_seed_path=os.environ.get("FS_SEED_PATH", "/app/data/fs_seed.json").strip(),
         dash_token=dash_token,
         cookie_secret=cookie_secret,

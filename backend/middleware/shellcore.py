@@ -68,6 +68,7 @@ class ShellState:
     stdout_tty: bool = True          # False while a command's output is piped/captured (disables ls colours)
     last_llm_provider: str | None = None
     notes: set[str] = field(default_factory=set)      # per-line flags such as "persistence"
+    probe_info: str = ""                              # why the last line was flagged as an attempt to steer the model
 
     def __post_init__(self) -> None:
         self.base_user = self.user

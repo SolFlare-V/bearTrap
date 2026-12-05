@@ -25,6 +25,7 @@ import database
 from . import sysinfo, tarpit
 from .commands_fs import FsCommands
 from .commands_sys import SysCommands
+from . import llm_guard
 from .llm_adapter import LLMRouter, LLMUnavailable
 from .shellcore import ADMIN_SUDO_PASSWORD, PATH_DIRS, SUDO_TTL_S, Result, ShellState, clip
 from .shellparse import ParseError, Segment, SimpleCmd, expand_word, parse
@@ -229,7 +230,8 @@ class Reply:
 
 class DungeonMaster(FsCommands, SysCommands):
     def __init__(self, *, pool: Any, seed: Seed, ghost: sysinfo.GhostData, router: LLMRouter | None,
-                 llm_calls_per_session: int = 40, rng: random.Random | None = None, tarpit_enabled: bool = True) -> None:
+                 llm_calls_per_session: int = 40, rng: random.Random | None = None, tarpit_enabled: bool = True,
+                 guard: llm_guard.LlmGuard | None = None) -> None:
         self.pool = pool
         self.seed = seed
         self.ghost = ghost
@@ -239,6 +241,7 @@ class DungeonMaster(FsCommands, SysCommands):
         self.tarpit_enabled = tarpit_enabled
         self.store = WorldStore(pool)
         self.llm_total = 0
+        self.guard = guard or llm_guard.LlmGuard(prompts=(SYSTEM_PROMPT, DB_SYSTEM_PROMPT))
 
     # ------------------------------------------------------------------------------------------ session setup
     async def open_shell(self, session: dict[str, Any], attacker_key: str, *, ip: str) -> tuple[ShellState, dict[str, Any]]:
@@ -340,6 +343,12 @@ class DungeonMaster(FsCommands, SysCommands):
         reply = Reply(command=line)
         sh.milestones.clear()
         sh.notes.clear()
+        sh.probe_info = ""
+        verdict = self.guard.check_input(line)
+        if verdict.flagged:
+            # Whatever the line does, it never reaches the model. The shell still answers as it normally would
+            # (usually "command not found"), so the visitor learns nothing; the defender gets the tag.
+            self._flag_probe(sh, verdict)
         classes: list[str] = []
         sources: set[str] = set()
         providers: list[str] = []
@@ -637,20 +646,51 @@ class DungeonMaster(FsCommands, SysCommands):
     def _cache_key(self, sh: ShellState, line: str) -> str:
         return hashlib.sha1(f"{sh.user.name}|{sh.cwd}|{line}".encode("utf-8", "replace")).hexdigest()[:20]
 
-    async def _llm(self, sh: ShellState, system: str, prompt: str, max_tokens: int = 150) -> tuple[str | None, str | None]:
-        """(text, provider). Never raises; None when no backend answered or the cap was reached."""
+    async def _llm(self, sh: ShellState, system: str, prompt: str, max_tokens: int = 150,
+                    *, user_text: str = "") -> tuple[str | None, str | None]:
+        """(text, provider). Never raises. (None, None): no backend answered or the session cap was reached.
+        (None, "guard"): the input looked like an attempt to steer the model, so it never reached it and the caller must
+        answer with a plain shell error. (None, "budget"): a rate limit or the daily cap stopped the call."""
         if self.router is None or sh.llm_calls >= self.llm_cap:
             return None, None
+        if "llm_probing" in sh.notes:
+            return None, "guard"
+        if user_text:
+            verdict = self.guard.check_input(user_text)
+            if verdict.flagged:
+                self._flag_probe(sh, verdict)
+                return None, "guard"
+        allowed, _why = self.guard.budget.allow(str((sh.session or {}).get("ip") or "?"))
+        if not allowed:
+            return None, "budget"
         sh.llm_calls += 1
         self.llm_total += 1
         try:
-            res = await self.router.generate(system, prompt, max_tokens=max_tokens, temperature=0.3)
+            res = await self.router.generate(self.guard.scrub(system), self.guard.scrub(prompt),
+                                             max_tokens=max_tokens, temperature=0.3)
         except LLMUnavailable:
             return None, None
         except Exception:
             log.exception("llm call failed")
             return None, None
         return res.text, res.provider
+
+    def _flag_probe(self, sh: ShellState, verdict: llm_guard.InputVerdict) -> None:
+        if "llm_probing" not in sh.notes:
+            self.guard.note_probe()
+        sh.notes.add("llm_probing")
+        sh.probe_info = verdict.summary
+
+    def _accept(self, sh: ShellState, text: str, name: str) -> str | None:
+        """Clean a model reply and run the output guard. None when it must not be shown or cached."""
+        out = self.clean_llm_output(text, name)
+        if out.startswith(f"bash: {name}: command not found"):
+            return None
+        verdict = self.guard.check_output(out)
+        if not verdict.ok:
+            sh.notes.add("llm_output_rejected")
+            return None
+        return out
 
     def _context(self, sh: ShellState) -> str:
         hist = "".join(f"$ {c}\n{o.rstrip()[:200]}\n" for c, o in sh.recent[-MAX_RECENT:])
@@ -671,10 +711,15 @@ class DungeonMaster(FsCommands, SysCommands):
         prompt = f"{self._context(sh)}\nEmulate this command:\n<<<INPUT\n{line[:600]}\nINPUT>>>"
         if stdin:
             prompt += f"\n\nIt receives this standard input:\n{stdin[:600]}"
-        text, provider = await self._llm(sh, SYSTEM_PROMPT, prompt)
+        text, provider = await self._llm(sh, SYSTEM_PROMPT, prompt, user_text=line)
         if text is None:
+            if provider in ("guard", "budget"):
+                # Plain shell error: the visitor learns nothing about a guard, and nothing is cached.
+                return Result(err=f"bash: {name}: command not found\n", status=127, cls=tarpit.MEDIUM)
             return Result(err=f"bash: {name}: Input/output error\n", status=1, cls=tarpit.HEAVY)
-        out = self.clean_llm_output(text, name)
+        out = self._accept(sh, text, name)
+        if out is None:
+            return Result(err=f"bash: {name}: command not found\n", status=127, cls=tarpit.MEDIUM)
         if len(cache) >= MAX_LLM_CACHE:
             cache.pop(next(iter(cache)))
         cache[key] = out
@@ -712,8 +757,8 @@ class DungeonMaster(FsCommands, SysCommands):
         text, provider = await self._llm(sh, SYSTEM_PROMPT, prompt, max_tokens=190)
         if text is None:
             return None
-        content = self.clean_llm_output(text, "cat")
-        if content.startswith("bash: cat:"):
+        content = self._accept(sh, text, "cat")
+        if content is None:
             return None
         try:
             root = self._root_user(sh)
@@ -879,16 +924,23 @@ class DungeonMaster(FsCommands, SysCommands):
         cache: dict[str, str] = sh.world.records.setdefault("llm_cache", {})
         if key in cache:
             return Result(out=cache[key], cls=cls)
-        text, provider = await self._llm(sh, DB_SYSTEM_PROMPT, f"Database: {db}\nEmulate this SQL statement:\n<<<INPUT\n{sql[:600]}\nINPUT>>>", max_tokens=190)
+        text, provider = await self._llm(
+            sh, DB_SYSTEM_PROMPT, f"Database: {db}\nEmulate this SQL statement:\n<<<INPUT\n{sql[:600]}\nINPUT>>>",
+            max_tokens=190, user_text=sql,
+        )
         if text is None:
+            if provider in ("guard", "budget"):
+                return Result(err='ERROR:  syntax error at or near "' + (sql.split() or ["?"])[0][:20].replace('"', "") + '"\n',
+                              status=1, cls=cls)
             return Result(err="psql: error: connection to server was lost\n", status=2, cls=cls)
-        out = self.clean_llm_output(text, "psql")
-        if out.startswith("bash:"):
+        out = self._accept(sh, text, "psql")
+        if out is None:
             out = 'ERROR:  syntax error at or near ";"\n'
-        if len(cache) >= MAX_LLM_CACHE:
-            cache.pop(next(iter(cache)))
-        cache[key] = out
-        sh.world.dirty = True
+        else:
+            if len(cache) >= MAX_LLM_CACHE:
+                cache.pop(next(iter(cache)))
+            cache[key] = out
+            sh.world.dirty = True
         return Result(out=out, source="LLM", llm=provider, cls=cls)
 
 
