@@ -96,7 +96,7 @@ async def main() -> int:
         check(any(t["id"] == "T1033" for t in dos_bot["mitre_summary"]), "T1033 recorded on whoami")
 
         rules = (await dash.get(f"{DASH}/api/rules", params={"session_id": bot_sid}, headers=LOCAL)).json()["rules"]
-        sqli_rules = [ru for ru in rules if ru["attack"] == "SQLI"]
+        sqli_rules = [ru for ru in rules if ru["attack"] == "SQLI" and ru.get("target", "honeynet") == "honeynet"]  # the real-server copy is held for a person and never touches the honeynet gateway
         check(len(sqli_rules) >= 1 and sqli_rules[0]["status"] in ("PENDING", "APPLIED"), "SQLi created a rule (PENDING, or auto-applied by the engine)")
         sqli_rule_id = sqli_rules[0]["id"]
 

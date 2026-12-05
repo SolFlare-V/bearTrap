@@ -861,15 +861,16 @@ async def set_setting(pool: asyncpg.Pool, key: str, value: str) -> None:
     )
 
 
-async def list_applied_rules(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+async def list_applied_rules(pool: asyncpg.Pool, target: str = "honeynet") -> list[dict[str, Any]]:
     """Rules the honeynet gateway enforces. Approved real-server rules are exported for that server, never loaded here."""
     rows = await pool.fetch(
         """
         SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason, target
         FROM rules
-        WHERE status = 'APPLIED' AND target = 'honeynet'
+        WHERE status = 'APPLIED' AND target = $1
         ORDER BY id ASC
-        """
+        """,
+        target,
     )
     return [_serialize_row(r) for r in rows]
 

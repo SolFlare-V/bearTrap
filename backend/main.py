@@ -41,6 +41,7 @@ from routes import learn as learn_routes
 from routes import demo as demo_routes
 from routes import fincore as fincore_routes
 from middleware.fincore_router import FincoreRouter
+from middleware.fincore_rules import FincoreRules
 from ws_manager import DashboardHub
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -89,6 +90,7 @@ async def lifespan(app: FastAPI):
         ttl_s=settings.fincore_hostile_ttl_s,
     )
     app.state.fincore.start_sweeper()
+    app.state.fincore_rules = FincoreRules(settings.fincore_exchange_dir)
     await canaries.ensure_planted_credentials(app.state.pool)
     app.state.warmup = asyncio.create_task(_warmup_llm(router))
     app.state.sweeper = asyncio.create_task(_session_sweeper(app))
@@ -330,6 +332,19 @@ async def _post_event_intelligence(
             await app.state.autovax.renew(rule)
         elif rule.get("status") == "PENDING" and (not rule.get("hold_reason") or str(rule["hold_reason"]).startswith("hourly")):
             app.state.autovax.schedule(rule, session)  # it was only waiting (paused, or the hourly cap was full)
+        # The same learned rule for the REAL server: always held until a person approves it (never auto-applied).
+        real_rule, real_created = await database.create_rule_if_new(
+            pool,
+            session_id=sid,
+            attack=det.attack,
+            signature=det.signature,
+            nginx_rule=det.nginx_rule,
+            iptables_rule=det.iptables_rule,
+            target="real",
+        )
+        if real_created:
+            await hub.broadcast("rule_created", sid, real_rule)
+            app.state.autovax.schedule(real_rule, session)
 
     # 2. Credential canary check (planted fake passwords / API keys)
     candidates = list(secrets_hint or []) + canaries.extract_secrets_from_text(input_payload)
@@ -998,9 +1013,14 @@ async def api_vaccinate(rule_id: int) -> JSONResponse:
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule not found")
 
-    applied = await database.list_applied_rules(app.state.pool)
-    candidate_list = [r for r in applied if r["id"] != rule_id] + [rule]
-    ok, message = await app.state.vaccinator.apply_ruleset(candidate_list)
+    if rule.get("target") == "real":
+        # A person approved a real-server rule: it goes to the real-server (Fincore) gateway, never the honeynet one.
+        live = await database.list_applied_rules(app.state.pool, "real")
+        ok, message = await app.state.fincore_rules.apply([r for r in live if r["id"] != rule_id] + [rule])
+    else:
+        applied = await database.list_applied_rules(app.state.pool)
+        candidate_list = [r for r in applied if r["id"] != rule_id] + [rule]
+        ok, message = await app.state.vaccinator.apply_ruleset(candidate_list)
 
     if ok:
         updated = await database.update_rule_status(app.state.pool, rule_id, "APPLIED")
@@ -1035,8 +1055,12 @@ async def api_vaccinate_undo(rule_id: int) -> JSONResponse:
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule not found")
 
-    remaining = [r for r in await database.list_applied_rules(app.state.pool) if r["id"] != rule_id]
-    ok, message = await app.state.vaccinator.apply_ruleset(remaining)
+    if rule.get("target") == "real":
+        remaining_real = [r for r in await database.list_applied_rules(app.state.pool, "real") if r["id"] != rule_id]
+        ok, message = await app.state.fincore_rules.apply(remaining_real)
+    else:
+        remaining = [r for r in await database.list_applied_rules(app.state.pool) if r["id"] != rule_id]
+        ok, message = await app.state.vaccinator.apply_ruleset(remaining)
     if not ok:
         return JSONResponse({"ok": False, "detail": message}, status_code=422)
 

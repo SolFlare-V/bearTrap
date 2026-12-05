@@ -314,6 +314,14 @@ wsl -d Ubuntu -- bash -c "cd /mnt/d/Projects/VIT && bash scripts/verify_browser.
 
 ## Real server and honeynet routing
 
+**Two separate controls protect the real server, and a person approves both.**
+(1) *Routing*: a specific address is sent to the honeynet only after a person approves it (panel "Real server routing").
+(2) *Vaccination rules*: each learned attack rule is created twice, once for the honeynet (auto-applied after the usual
+guards) and once with target `real`. The real copy is never auto-applied. It waits in Defence activity as "Real server:
+needs a person's approval"; **Approve** sends it to the Fincore gateway (`fincore_rules.conf`, same safety grammar,
+re-checked by the `fincore-reloader` sidecar and `nginx -t`), and **Undo** removes it. Approved real rules never load into
+the honeynet gateway.
+
 Beside the honeypot, the stack ships a small REAL service, **Fincore Enterprise** (`fincore/`: login with scrypt-hashed
 passwords, accounts, transactions, its own Postgres). Real users use it at `http://localhost:8082` (`FINCORE_PORT`).
 That port is a gateway (`fincore-gateway`, Nginx). It proxies to Fincore, and proxies the same URL (no redirect, no

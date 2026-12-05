@@ -105,9 +105,73 @@ self_heal() {
     if [ -f "$GOOD" ]; then cat "$GOOD" > "$LIVE"; else printf '%s\n' "$DEFAULT_RULES" > "$LIVE"; fi
 }
 
+
+# ---- Channel 2: approved real-server vaccination rules (same grammar as the honeynet gateway's rules) ----
+R_CANDIDATE="$EXCHANGE/fincore_rules.conf.new"
+R_WORK="$EXCHANGE/.fincore_rules_processing"
+R_RESULT="$EXCHANGE/fincore_rules_result.json"
+R_LIVE=/etc/nginx/fincore/fincore_rules.conf
+R_GOOD=/etc/nginx/fincore/.rules_good
+R_BACKUP=/tmp/fincore_rules.conf.bak
+R_DEFAULT='# managed by the BearTrap fincore router (approved real-server rules)'
+IPRE_R='[0-9a-fA-F:./]{3,45}'
+PATHRE='/[A-Za-z0-9/._-]{0,99}'
+SIGRE="[A-Za-z0-9%._ /()|+=:'-]{1,120}"
+R_GRAMMAR='^(#.*|location = '"$PATHRE"' \{ return 403; \}|if \(\$(request_uri|args) ~\* "'"$SIGRE"'"\) \{ return 403; \})$'
+
+r_write_result() {
+    msg=$(printf '%s' "$3" | tr '\n\r\t' '   ' | tr -cd ' -~' | tr -d '"\\' | cut -c1-400)
+    printf '{"id":"%s","status":"%s","message":"%s","ts":%s}\n' "$1" "$2" "$msg" "$(date +%s)" > "$R_RESULT.tmp" \
+        && mv -f "$R_RESULT.tmp" "$R_RESULT"
+}
+
+r_restore() {
+    if [ -e "$R_BACKUP" ]; then cat "$R_BACKUP" > "$R_LIVE" 2>/dev/null; fi
+}
+
+apply_rules_candidate() {
+    if ! mv -f "$R_CANDIDATE" "$R_WORK" 2>/dev/null; then return; fi
+    rm -f "$R_RESULT"
+    id=$(sed -n '1s/^# id: \([A-Za-z0-9-]\{1,64\}\)$/\1/p' "$R_WORK")
+    if [ -z "$id" ]; then
+        r_write_result unknown failed "first line must be '# id: <token>'"; rm -f "$R_WORK"; return
+    fi
+    if [ "$(wc -c < "$R_WORK")" -gt "$MAX_BYTES" ]; then
+        r_write_result "$id" failed "candidate too large"; rm -f "$R_WORK"; return
+    fi
+    bad=$(grep -v '^[[:space:]]*$' "$R_WORK" | grep -vE "$R_GRAMMAR" | head -n 1)
+    if [ -n "$bad" ]; then
+        r_write_result "$id" failed "line not allowed by rule grammar: $bad"; rm -f "$R_WORK"; return
+    fi
+    if [ -f "$R_LIVE" ]; then cp -f "$R_LIVE" "$R_BACKUP"; else : > "$R_BACKUP"; fi
+    if ! cat "$R_WORK" > "$R_LIVE"; then
+        r_restore; r_write_result "$id" failed "could not write live rules"; rm -f "$R_WORK"; return
+    fi
+    if out=$(nginx -t 2>&1); then
+        if [ "$(cat /proc/1/comm 2>/dev/null)" != "nginx" ]; then
+            r_restore; r_write_result "$id" failed "PID 1 is not the nginx master; refusing to signal"
+        elif kill -HUP 1 2>/dev/null; then
+            sleep 1; cp -f "$R_LIVE" "$R_GOOD"; r_write_result "$id" applied "rules valid, real-server gateway reloaded"
+        else
+            r_restore; r_write_result "$id" failed "could not signal nginx master"
+        fi
+    else
+        r_restore; r_write_result "$id" failed "nginx -t rejected the rules: $out"
+    fi
+    rm -f "$R_WORK"
+}
+
+r_self_heal() {
+    if [ -f "$R_LIVE" ] && ! nginx -t >/dev/null 2>&1; then
+        echo "live rules invalid, restoring last known-good copy"
+        if [ -f "$R_GOOD" ]; then cat "$R_GOOD" > "$R_LIVE"; else printf '%s\n' "$R_DEFAULT" > "$R_LIVE"; fi
+    fi
+}
+
 echo "fincore reload watcher started"
-rm -f "$WORK"
+rm -f "$WORK" "$R_WORK"
 self_heal
+r_self_heal
 tick=0
 while true; do
     touch "$ALIVE"
@@ -115,7 +179,11 @@ while true; do
         echo "candidate found, applying"
         apply_candidate
     fi
+    if [ -f "$R_CANDIDATE" ]; then
+        echo "rules candidate found, applying"
+        apply_rules_candidate
+    fi
     tick=$((tick + 1))
-    if [ "$tick" -ge 15 ]; then tick=0; self_heal; fi
+    if [ "$tick" -ge 15 ]; then tick=0; self_heal; r_self_heal; fi
     sleep 1
 done

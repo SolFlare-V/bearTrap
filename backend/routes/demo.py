@@ -55,6 +55,7 @@ def build_router(require_defender: Callable[..., None]) -> APIRouter:
         counts = await database.reset_demo_data(app.state.pool)
         remaining = await database.list_applied_rules(app.state.pool)
         ok, message = await app.state.vaccinator.apply_ruleset(remaining)
+        await app.state.fincore_rules.apply(await database.list_applied_rules(app.state.pool, "real"))  # drop deleted demo rules there too
         await app.state.hub.broadcast("demo_reset", "", counts)
         return JSONResponse({"ok": True, "gateway_ok": ok, "gateway": message, **counts})
 
