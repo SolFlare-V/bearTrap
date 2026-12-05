@@ -389,4 +389,3 @@ progress/           Running build log
 
 Ideas and data adapted from open-source honeypot projects (Cowrie, DECEIVE, SuckerPot, OpenCanary). See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for licences and attribution.
-..
