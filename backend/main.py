@@ -19,6 +19,13 @@ from pydantic import BaseModel, Field
 import database
 import pipeline
 from config import load_settings
+from defender_auth import (
+    DEFENDER_ROUTER,
+    cookie_secure,
+    defender_authenticated,
+    defender_request_ok,
+    require_defender,
+)
 from middleware import canaries, profiler, sysinfo
 from middleware.demo_runner import DemoRunner
 from middleware.dungeon_master import DungeonMaster, attacker_key_for
@@ -122,10 +129,6 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=0, max_length=256)
 
 
-class TokenLogin(BaseModel):
-    token: str = Field(..., min_length=1, max_length=256)
-
-
 class BreadcrumbRequest(BaseModel):
     kind: str = Field("file", pattern="^(file|credential|host)$")
     path: str | None = Field(None, max_length=200)
@@ -141,87 +144,6 @@ class EndSessionRequest(BaseModel):
 async def liveness() -> dict[str, str]:
     """Process liveness only (used by the Docker healthcheck). Does not touch dependencies."""
     return {"status": "ok"}
-
-
-# ---------------------------------------------------------------------------
-# Defender authentication (dashboard). Applies to every defender route below.
-# ---------------------------------------------------------------------------
-
-
-def _defender_request_ok(headers: Any) -> bool:
-    """Host (DNS-rebinding guard) and Origin (cross-site guard) checks shared by HTTP and WebSocket routes."""
-    return pipeline.host_allowed(headers.get("host"), settings.dash_allowed_hosts) and pipeline.origin_allowed(
-        headers.get("origin"), settings.dash_allowed_hosts
-    )
-
-
-def _defender_authenticated(headers: Any, cookies: Any) -> bool:
-    auth = headers.get("authorization", "")
-    if auth.lower().startswith("bearer ") and pipeline.token_matches(auth[7:].strip(), settings.dash_token):
-        return True
-    return pipeline.verify_dash_cookie(cookies.get(pipeline.DASH_COOKIE_NAME), settings.cookie_secret)
-
-
-def require_defender(request: Request) -> None:
-    if not _defender_request_ok(request.headers):
-        raise HTTPException(status_code=403, detail="Forbidden")
-    if not _defender_authenticated(request.headers, request.cookies):
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-
-_LOGIN_MAX_FAILS = 5
-_LOGIN_WINDOW_S = 300.0
-_login_failures: dict[str, list[float]] = {}
-
-
-def _login_locked(key: str, now: float) -> bool:
-    """True when this client has failed the dashboard login too often in the last few minutes."""
-    recent = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW_S]
-    if recent:
-        _login_failures[key] = recent
-    else:
-        _login_failures.pop(key, None)
-    return len(recent) >= _LOGIN_MAX_FAILS
-
-
-@app.post("/api/auth/login")
-async def auth_login(body: TokenLogin, request: Request) -> Response:
-    if not _defender_request_ok(request.headers):
-        raise HTTPException(status_code=403, detail="Forbidden")
-    key = request.client.host if request.client else "unknown"
-    now = time.monotonic()
-    if _login_locked(key, now):
-        raise HTTPException(status_code=429, detail="Too many attempts. Try again in a few minutes.")
-    if not pipeline.token_matches(body.token, settings.dash_token):
-        _login_failures.setdefault(key, []).append(now)
-        await asyncio.sleep(0.5)  # slows online guessing; nginx also rate-limits this route
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    _login_failures.pop(key, None)
-    res = Response(status_code=204)
-    res.set_cookie(
-        key=pipeline.DASH_COOKIE_NAME,
-        value=pipeline.sign_dash_cookie(settings.cookie_secret, settings.dash_cookie_ttl_s),
-        max_age=settings.dash_cookie_ttl_s,
-        httponly=True,
-        samesite="strict",
-        secure=_cookie_secure(request),
-        path="/",
-    )
-    return res
-
-
-@app.post("/api/auth/logout")
-async def auth_logout(request: Request) -> Response:
-    if not _defender_request_ok(request.headers):
-        raise HTTPException(status_code=403, detail="Forbidden")
-    res = Response(status_code=204)
-    res.delete_cookie(key=pipeline.DASH_COOKIE_NAME, path="/")
-    return res
-
-
-@app.get("/api/auth/me", dependencies=[Depends(require_defender)])
-async def auth_me() -> dict[str, bool]:
-    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -289,13 +211,6 @@ async def health() -> JSONResponse:
 # ---------------------------------------------------------------------------
 # Attacker-facing routes (exposed via nginx/conf.d/decoy.conf). Paths deliberately look like an ordinary app.
 # ---------------------------------------------------------------------------
-
-
-def _cookie_secure(request: Request) -> bool:
-    """Secure flag for cookies: forced by COOKIE_SECURE, or automatic when the request came in over HTTPS."""
-    if settings.cookie_secure:
-        return True
-    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
 
 
 def _set_decoy_cookie(res: Response, session_id: str, *, authenticated: bool, secure: bool = False) -> None:
@@ -496,7 +411,7 @@ async def portal_login(body: LoginRequest, request: Request) -> JSONResponse:
         )
     else:
         res = JSONResponse({"ok": True, "session_id": session["id"], "username": username_clean.strip()})
-    _set_decoy_cookie(res, session["id"], authenticated=accepted, secure=_cookie_secure(request))
+    _set_decoy_cookie(res, session["id"], authenticated=accepted, secure=cookie_secure(request))
     return res
 
 
@@ -714,7 +629,7 @@ async def create_terminal_session(request: Request) -> JSONResponse:
             await app.state.hub.broadcast("session_created", session["id"], session)
 
     res = JSONResponse({"session_id": session["id"]})
-    _set_decoy_cookie(res, session["id"], authenticated=authenticated, secure=_cookie_secure(request))
+    _set_decoy_cookie(res, session["id"], authenticated=authenticated, secure=cookie_secure(request))
     return res
 
 
@@ -1198,7 +1113,7 @@ async def api_end_session(session_id: str, body: EndSessionRequest | None = None
 @app.websocket("/ws/dashboard")
 async def ws_dashboard(websocket: WebSocket) -> None:
     # Checked BEFORE accept(): a rejected handshake never opens, so nothing can be read.
-    if not _defender_request_ok(websocket.headers) or not _defender_authenticated(
+    if not defender_request_ok(websocket.headers) or not defender_authenticated(
         websocket.headers, websocket.cookies
     ):
         await websocket.close(code=1008)
@@ -1215,4 +1130,5 @@ async def ws_dashboard(websocket: WebSocket) -> None:
         await app.state.hub.disconnect(websocket)
 
 
+app.include_router(DEFENDER_ROUTER)
 app.include_router(demo_routes.build_router(require_defender))

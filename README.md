@@ -25,6 +25,30 @@ Every requirement in the statement maps to one feature, one place in the code an
 The Overview, session story and guided demo further down are views over the same recorded events. They exist to make
 the live alert, replay and block-rule flow easy to read and to demonstrate; they add no new attack surface.
 
+## Chosen vertical, approach and assumptions
+
+**Vertical:** Cybersecurity, PS-CYB-03 "Build a Living Hacker Trap (Smart Decoy System)". The persona is a security
+defender who wants an active trap instead of a passive lock.
+
+**Approach and logic.** Every attacker input goes through the same decision pipeline, and each step uses the context
+of that visitor (who they are, how deep they are, what they touched):
+
+1. **Profile**: classify the visitor as bot, human or unknown from timing and behaviour (at least 5 events needed, otherwise unknown).
+2. **Detect**: map the input to an attack type and MITRE technique, and draft a block rule if it is malicious.
+3. **Tarpit**: score the command (light, medium, heavy) and the attacker's depth; only heavy commands are slowed, more the deeper they are.
+4. **Answer**: use the cached answer if this session has seen the command, otherwise the shell engine or the LLM, and remember the answer so the world stays consistent.
+5. **Log**: store the event, push it to the dashboard over WebSocket, and raise an alert if a canary was touched.
+
+**How it works end to end:** attacker hits the fake portal, signs in, opens the web terminal and explores a simulated
+server. The defender watches it live, replays it, and approves a one-click Nginx / iptables rule that blocks them.
+
+**Assumptions**
+- Single-host demo run with Docker Compose; the dashboard is for localhost use and protected by a token.
+- Attacker input is never executed; the shell is a simulation, so no real command can reach the host.
+- An LLM (local Ollama, Gemini as fallback) is optional: common commands are answered without it.
+- Block rules are drafted and applied only after a human approves them, to avoid blocking real users by mistake.
+- Documentation-range IPs (192.0.2.x, 198.51.100.x, 203.0.113.x) are used for the guided demo so no real address is ever blocked.
+
 ## What it does
 
 | Idea | How it works |
