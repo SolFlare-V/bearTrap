@@ -16,6 +16,7 @@ run_unit "Filesystem seed checks"                   scripts/tests/phase3_fs_seed
 run_unit "LLM adapter unit tests (mock transport)"  scripts/tests/phase3_llm_unit.py
 run_unit "Shell / tarpit / persistence unit tests"  scripts/tests/phase3_shell_unit.py
 run_unit "Model guards: red team, scrubber, output guard, budget"  scripts/tests/llm_guard_unit.py
+run_unit "Seeded SQL engine: data consistency, queries, errors"  scripts/tests/sqlengine_unit.py
 
 echo "== Live tests (real terminal, real DB, real Gemini + Ollama)"
 docker compose exec -T backend python - < scripts/verify_phase3_live.py || rc=1

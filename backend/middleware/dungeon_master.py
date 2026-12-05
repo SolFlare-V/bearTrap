@@ -26,6 +26,8 @@ from . import sysinfo, tarpit
 from .commands_fs import FsCommands
 from .commands_sys import SysCommands
 from . import llm_guard
+from .sqldata import honeytoken_for
+from .sqlengine import SqlEngine, Unsupported
 from .llm_adapter import LLMRouter, LLMUnavailable
 from .shellcore import ADMIN_SUDO_PASSWORD, PATH_DIRS, SUDO_TTL_S, Result, ShellState, clip
 from .shellparse import ParseError, Segment, SimpleCmd, expand_word, parse
@@ -242,6 +244,9 @@ class DungeonMaster(FsCommands, SysCommands):
         self.store = WorldStore(pool)
         self.llm_total = 0
         self.guard = guard or llm_guard.LlmGuard(prompts=(SYSTEM_PROMPT, DB_SYSTEM_PROMPT))
+        self._sql_engines: OrderedDict[str, SqlEngine] = OrderedDict()
+        self.sql_answered = 0      # statements answered by the seeded engine
+        self.sql_fallbacks = 0     # statements the engine could not parse and the model was asked about
 
     # ------------------------------------------------------------------------------------------ session setup
     async def open_shell(self, session: dict[str, Any], attacker_key: str, *, ip: str) -> tuple[ShellState, dict[str, Any]]:
@@ -906,6 +911,11 @@ class DungeonMaster(FsCommands, SysCommands):
                 return Result(out=" Role name   | Attributes\n-------------+----------------\n postgres    | Superuser, Create role, Create DB\n svc_payroll |\n\n" + prompt)
             if text in ("\\?", "help"):
                 return Result(out="You are using psql, the command-line interface to PostgreSQL.\nType:  \\copyright for distribution terms\n       \\h for help with SQL commands\n       \\? for help with psql commands\n       \\g or terminate with semicolon to execute query\n       \\q to quit\n\n" + prompt)
+            m = re.fullmatch(r"\\d\+?\s+([A-Za-z_][A-Za-z_0-9.]*)", text)
+            if m:
+                return Result(out=self.sql_engine(sh).describe(m.group(1)) + prompt)
+            if text in ("\\d", "\\d+"):
+                return Result(out=DB_DT + "\n" + prompt)
             return Result(out=f"invalid command {text.split()[0]}\nTry \\? for help.\n{prompt}")
         buf = (p["buf"] + " " + text).strip()
         if not buf:
@@ -915,11 +925,30 @@ class DungeonMaster(FsCommands, SysCommands):
             return Result(out=f"{db}-> ")
         p["buf"] = ""
         res = await self._psql_exec(sh, buf, db, cls=tarpit.HEAVY)
-        res.out = (res.out or res.err) + "\n" + prompt if res.out or res.err else prompt
+        body = res.out or res.err
+        res.out = body + ("" if body.startswith("ERROR:") else "\n") + prompt if body else prompt
         res.err = ""
         return res
 
+    def sql_engine(self, sh: ShellState) -> SqlEngine:
+        """The seeded database as this attacker sees it: the same company for everyone, plus their own honeytoken account."""
+        sid = str((sh.session or {}).get("id") or "")
+        eng = self._sql_engines.get(sid)
+        if eng is None:
+            eng = SqlEngine(honeytoken=honeytoken_for(sid) if sid else None)
+            self._sql_engines[sid] = eng
+            while len(self._sql_engines) > 300:
+                self._sql_engines.popitem(last=False)
+        return eng
+
     async def _psql_exec(self, sh: ShellState, sql: str, db: str, *, cls: str) -> Result:
+        try:
+            answer = self.sql_engine(sh).run(sql)
+        except Unsupported:
+            self.sql_fallbacks += 1
+        else:
+            self.sql_answered += 1
+            return Result(out=answer.text, cls=cls)
         key = self._cache_key(sh, "SQL:" + sql)
         cache: dict[str, str] = sh.world.records.setdefault("llm_cache", {})
         if key in cache:
