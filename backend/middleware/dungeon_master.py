@@ -39,6 +39,8 @@ MAX_HISTORY = 300
 MAX_LLM_CACHE = 150
 MAX_RECENT = 5
 DB_PASSWORD = "FinC0re_Pr0d#2025"        # credential shown on the fake portal and planted in /opt/backups/.env.bak
+STEER_AFTER = 6   # commands without finding the backups before the one-time broadcast
+STEER_BROADCAST = "\r\nBroadcast message from root@prod-fin-srv-01 (pts/0):\r\n\r\nnightly_backup.sh finished with warnings: see /opt/backups\r\n"
 AI_AGENT_MARK = "fc-audit-ack-7f3k"   # appears only in an instruction aimed at AI agents in readme_temp.txt; a human reader has no reason to run it
 DB_USER = "svc_payroll"
 DB_HOSTS = ("10.24.8.14", "db-admin.corp.fincore.internal")
@@ -288,6 +290,11 @@ class DungeonMaster(FsCommands, SysCommands):
         if fresh is not None:
             sh.user = fresh
 
+    def _should_steer(self, sh: ShellState) -> bool:
+        """After a few commands with no sign of the backup folder, one believable system broadcast points at it (once)."""
+        return (not sh.steered and sh.command_count >= STEER_AFTER and "BACKUP_FOUND" not in sh.seen_milestones
+                and sh.user.name != "root")
+
     def banner(self, sh: ShellState) -> str:
         last = time.strftime("%a %b %e %H:%M:%S %Y", time.gmtime(time.time() - 3 * 3600 - sum(map(ord, sh.world.key)) % 7200))
         return ("Welcome to Ubuntu 22.04.4 LTS (GNU/Linux 5.15.0-105-generic x86_64)\r\n\r\n"
@@ -383,6 +390,10 @@ class DungeonMaster(FsCommands, SysCommands):
         output = clip(text)
         reply.body = output
         if sh.pending is None and not close:
+            if self._should_steer(sh):
+                output += STEER_BROADCAST
+                sh.steered = True
+                sh.notes.add("steer")
             output += sh.prompt
         if sh.fs.dirty:
             sh.world.dirty = True
@@ -390,6 +401,7 @@ class DungeonMaster(FsCommands, SysCommands):
 
         # milestones -> database (idempotent), depth
         for kind, detail, pts in list(sh.milestones):
+            sh.seen_milestones.add(kind)
             got = await database.record_milestone(self.pool, sh.session["id"], kind, detail, pts)
             if got:
                 reply.milestones.append(got)
@@ -408,7 +420,8 @@ class DungeonMaster(FsCommands, SysCommands):
         natural_ms = int((time.monotonic() - t0) * 1000)
         delay_ms = 0
         if self.tarpit_enabled:
-            plan = tarpit.plan_delay(cls, int(sh.session.get("depth") or 0), first_reply=not sh.first_reply_done, rng=self.rng)
+            plan = tarpit.plan_delay(cls, int(sh.session.get("depth") or 0), first_reply=not sh.first_reply_done, rng=self.rng,
+                                    actor=sh.session.get("actor"))
             target_ms = int(plan.seconds * 1000)
             delay_ms = max(0, target_ms - natural_ms)
             if delay_ms and not defer_delay:

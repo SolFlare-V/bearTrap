@@ -62,6 +62,8 @@ class ShellState:
     milestones: list[tuple[str, str, int]] = field(default_factory=list)
     llm_calls: int = 0
     command_count: int = 0
+    steered: bool = False            # the one-time "backup job" broadcast has been shown
+    seen_milestones: set[str] = field(default_factory=set)
     first_reply_done: bool = False
     recent: list[tuple[str, str]] = field(default_factory=list)   # (command, output) of the last few lines, for the LLM
     pid_counter: int = 24100

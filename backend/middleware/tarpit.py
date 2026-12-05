@@ -23,6 +23,12 @@ HEAVY_BASE_S = (1.2, 2.6)
 FIRST_REPLY_EXTRA_S = (0.4, 1.2)
 BAD_MOMENT_EXTRA_S = (0.8, 2.0)
 BAD_MOMENT_MAX_P = 0.10
+# Scripts and scanners are slowed harder, because every second they wait is a second they are not attacking anything else.
+# A person is never slowed beyond what a real server would take (a slow trap tells a human it is a trap).
+BOT_SCALE = 2.0
+BOT_MAX_DELAY_S = 7.0
+BOT_LIGHT_JITTER_S = (0.15, 0.45)
+BOT_ACTOR = "AUTOMATED_BOT"
 
 # Commands that are slow on a real server.
 _HEAVY = frozenset({
@@ -95,18 +101,21 @@ def bad_moment_probability(depth: int) -> float:
     return min(BAD_MOMENT_MAX_P, 0.02 + 0.001 * max(0, depth))
 
 
-def plan_delay(command_class: str, depth: int, *, first_reply: bool = False, rng: random.Random | None = None) -> Delay:
+def plan_delay(command_class: str, depth: int, *, first_reply: bool = False, rng: random.Random | None = None,
+               actor: str | None = None) -> Delay:
     """How long the decoy should take to answer, independent of how fast we actually computed the answer."""
     r = rng or random
     depth = max(0, depth)
     extra = r.uniform(*FIRST_REPLY_EXTRA_S) if first_reply else 0.0
+    bot = actor == BOT_ACTOR
+    cap = BOT_MAX_DELAY_S if bot else MAX_DELAY_S
 
     if command_class == LIGHT:
-        return Delay(min(MAX_DELAY_S, r.uniform(*LIGHT_JITTER_S) + extra))
+        return Delay(min(cap, r.uniform(*(BOT_LIGHT_JITTER_S if bot else LIGHT_JITTER_S)) + extra))
 
-    scale = 1.0 + depth / 50.0
+    scale = (1.0 + depth / 50.0) * (BOT_SCALE if bot else 1.0)
     base = r.uniform(*(HEAVY_BASE_S if command_class == HEAVY else MEDIUM_BASE_S)) * scale
     bad = r.random() < bad_moment_probability(depth)
     if bad:
         base += r.uniform(*BAD_MOMENT_EXTRA_S)
-    return Delay(min(MAX_DELAY_S, base + extra), bad)
+    return Delay(min(cap, base + extra), bad)
