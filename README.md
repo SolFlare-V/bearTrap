@@ -65,6 +65,12 @@ server. The defender watches it live, replays it, and approves a one-click Nginx
 | **Session story** | One sentence per attacker: what they seem to want (recon, credential theft, foothold), a 0-100 risk score, and the likely next step. Built only from events the dashboard already holds. |
 | **Terminal mirror and vaccination timeline** | The defender sees exactly what the attacker sees in the fake terminal, and each drafted Nginx rule shows detected, drafted, approved and enforced. |
 | **Guided demo** | Three scripted attackers (bot, human, scanner) run against the trap from documentation-range IPs so the whole flow can be shown on demand. Nothing is executed and only a signed-in defender can start it. |
+| **Believable errors and decoy routes** | Unknown URLs return a real 404. Lures such as `/.env`, `/.git/config`, `/wp-login.php`, `/phpmyadmin`, `/backup.zip` and `/robots.txt` are served by the decoy and tagged with MITRE ids. |
+| **Seeded SQL engine** | The fake `psql` answers `SELECT`, `JOIN` and `GROUP BY` from one consistent FinCore data set, with PostgreSQL-style errors. The LLM is only a fallback. |
+| **Honest attacker classifier** | Bot, human or unknown comes from timing and behaviour rules, shown with the reason. Human operators using tools are labelled as such. These are heuristics, not certainty. |
+| **Model safety** | The language model gets no tools, files or network. Input rules and an output guard run around it, secrets are scrubbed from prompts, calls are capped per client, per minute and per day, and prompt-injection text from attackers gets an ordinary shell error. Red-team cases are in `scripts/tests/llm_guard_unit.py`. |
+| **Auto-vaccination with guardrails** | A recognised attack drafts an Nginx rule that the gateway applies by itself only after it passes the Nginx safety grammar, a normal-traffic test and an hourly cap. Each automatic rule expires (and is renewed if the attack returns), can be undone in one click, and can be paused with a global switch. Every action is in an audit log. Rules a defender approves by hand never expire on their own. |
+| **Defence bundle** | The dashboard exports what the trap learned for real servers: Nginx rules, Sigma detections, a burned-credential watchlist (SHA-256 only) and a hardening checklist. These are text files for a person to review; nothing is deployed from the dashboard. |
 | **Safe by design** | Decoy container: no network, read-only filesystem, no capabilities. Database not published. Per-IP rate limits and security headers on the gateway. |
 
 ### Status
@@ -78,6 +84,8 @@ server. The defender watches it live, replays it, and approves a one-click Nginx
 | 5 Dashboard polish | Dossier, replay, vaccine panel, canary alerts, metrics, defender actions | Done |
 | 6 Hardening and demo | Attacker simulator (`tools/attacker_sim.py`), verification suites, final checks | Done |
 | 7 Defender experience and hardening | Overview and attack map, session story, terminal mirror, guided demo, accessibility pass, CSP and cookie hardening, lint and CI | Done |
+
+Known limits: the language model needs Ollama (and optionally a Gemini key); without them the shell falls back to cached and rule-based answers. Auto-applied rules protect the gateway that runs BearTrap; applying them to other servers is a manual step using the defence bundle. Attacker classification and the guard's catch rate are measured on our own test cases, not on a public benchmark.
 
 Full plan: [docs/FINAL_PLAN.md](docs/FINAL_PLAN.md) · Build log: [progress/progress.md](progress/progress.md)
 
