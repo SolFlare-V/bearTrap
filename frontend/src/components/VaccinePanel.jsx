@@ -103,13 +103,15 @@ export default function VaccinePanel({
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-deck-800 p-5">
       {/* Impact metrics bar */}
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
         <MetricTile label="Sessions" value={mSessions.total_sessions ?? 0} sub={`${mSessions.active_sessions ?? 0} active`} />
         <MetricTile label="Cache vs LLM" value={`${mEvents.shell_cache_hit_pct ?? 0}%`} sub={`${mEvents.shell_cache ?? 0} cache · ${mEvents.shell_llm ?? 0} AI`} />
         <MetricTile label="Added dwell time" value={formatDwell(mEvents.added_dwell_ms)} sub="tarpit total" />
         <MetricTile label="MITRE coverage" value={`${mEvents.mitre_coverage_pct ?? 0}%`} sub={`${mEvents.mitre_tagged ?? 0} tagged`} />
         <MetricTile label="Canary hits" value={mCanaries.total_canary_hits ?? 0} sub={`${mCanaries.triggered_canaries ?? 0} tripped`} />
         <MetricTile label="Rules enforced" value={mRules.applied_rules ?? 0} sub={`${mRules.pending_rules ?? 0} pending`} />
+        <MetricTile label="Model probes blocked" value={mEvents.injection_blocked ?? 0} sub="never reached the model" />
+        <MetricTile label="AI agents suspected" value={mEvents.ai_agent_sessions ?? 0} sub="followed the bait note" />
       </div>
 
       <DefenceCenter rules={rules} onUnauthorized={onUnauthorized} onUndo={onUndo} />

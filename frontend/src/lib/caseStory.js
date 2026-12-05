@@ -190,6 +190,8 @@ const KIND = {
   CRED_USE: 'Credential use',
   PERSISTENCE: 'Persistence',
   CANARY_HIT: 'Canary tripped',
+  LLM_PROBING: 'Model probe blocked',
+  AI_AGENT: 'AI agent suspected',
 };
 export function kindLabel(type) {
   if (!type) return 'Event';

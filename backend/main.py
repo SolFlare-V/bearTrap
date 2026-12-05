@@ -789,6 +789,15 @@ async def ws_terminal(websocket: WebSocket, session_id: str) -> None:
                         command_class=reply.command_class, delay_ms=0, latency_ms=0,
                         mitre_id=sub_mid, mitre_name=sub_mname,
                     )
+            if "ai_agent" in reply.notes:
+                await pipeline.record_and_broadcast(
+                    app.state.pool, app.state.hub, current,
+                    event_type="AI_AGENT",
+                    input_payload=cmd_clean[:200],
+                    response_text="Followed an instruction written for AI agents in readme_temp.txt: an automated assistant is likely driving this session.",
+                    source="STATIC", started_monotonic=t0, command_class=reply.command_class, delay_ms=0, latency_ms=0,
+                    mitre_id=None, mitre_name=None,
+                )
             if "llm_probing" in reply.notes:
                 # The attacker saw a plain shell error; the defender sees the redacted attempt and why it was stopped.
                 await pipeline.record_and_broadcast(

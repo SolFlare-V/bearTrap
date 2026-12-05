@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Ban, FilePlus2, OctagonX, Shield, UserCheck } from 'lucide-react';
+import { provenance } from '@/lib/provenance.js';
 
 const FETCH_OPTS = { credentials: 'same-origin' };
 
@@ -20,6 +21,7 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
   const [bcPath, setBcPath] = useState('');
   const [statusMsg, setStatusMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [events, setEvents] = useState([]);
 
   const loadDossier = useCallback(async () => {
     if (!session?.id) return;
@@ -32,6 +34,11 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
       }
       if (res.ok) {
         setDossier(await res.json());
+      }
+      const evRes = await fetch(`/api/events?session_id=${session.id}&limit=200`, FETCH_OPTS);
+      if (evRes.ok) {
+        const ev = await evRes.json().catch(() => null);
+        setEvents(Array.isArray(ev?.events) ? ev.events : []);
       }
     } finally {
       setLoading(false);
@@ -56,6 +63,7 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
   const world = dossier?.world || { visits: session.visits || 1, custom_files: 0 };
   const verdict = dossier?.verdict || session.verdict || 'SUSPICIOUS';
   const liveSession = dossier?.session || session;
+  const prov = provenance(liveSession, canaries, events);
 
   const handleBreadcrumb = async (e) => {
     e.preventDefault();
@@ -281,6 +289,25 @@ export default function AttackerDossier({ session, onUnauthorized, onActionCompl
               ))}
             </ul>
           )}
+        </div>
+
+        <div className="rounded border border-deck-600 bg-deck-900/80 p-4">
+          <h4 className="font-boardc text-xl font-semibold text-hi">Origin and trace</h4>
+          {prov.agent && (
+            <p className="mt-2 rounded-sm bg-fill-bot px-3 py-1.5 text-[14.5px] font-semibold text-strip-ink">
+              AI agent suspected: this session followed an instruction written for AI assistants.
+            </p>
+          )}
+          <ul className="mt-2 space-y-1.5 text-[15px] text-cloud-2">
+            {prov.origin.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+            {prov.trace.map((t) => (
+              <li key={t.text} className={t.tone === 'bad' ? 'text-sig-bot' : ''}>
+                {t.text}
+              </li>
+            ))}
+          </ul>
         </div>
 
         <div className="rounded border border-deck-600 bg-deck-900/80 p-4">

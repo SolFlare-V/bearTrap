@@ -867,6 +867,8 @@ async def get_metrics(pool: asyncpg.Pool) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE type = 'SHELL_CMD' AND source = 'LLM')::int AS shell_llm,
             COUNT(*) FILTER (WHERE type != 'DEFENDER_ACTION' AND mitre_id IS NOT NULL)::int AS mitre_tagged,
             COUNT(*) FILTER (WHERE type != 'DEFENDER_ACTION')::int AS attacker_events,
+            COUNT(*) FILTER (WHERE type = 'LLM_PROBING')::int AS injection_blocked,
+            COUNT(DISTINCT session_id) FILTER (WHERE type = 'AI_AGENT')::int AS ai_agent_sessions,
             COALESCE(SUM(COALESCE(delay_ms, 0)), 0)::bigint AS added_dwell_ms
         FROM events
         """

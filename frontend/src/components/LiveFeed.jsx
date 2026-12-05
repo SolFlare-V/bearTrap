@@ -12,6 +12,8 @@ const KIND = {
   CRED_USE: { dot: 'bg-fill-bot', label: 'Credential reuse' },
   CANARY_HIT: { dot: 'bg-fill-bot', label: 'Canary hit' },
   DEFENDER_ACTION: { dot: 'bg-fill-ai', label: 'Defender action' },
+  LLM_PROBING: { dot: 'bg-fill-amber', label: 'Model probe blocked' },
+  AI_AGENT: { dot: 'bg-fill-bot', label: 'AI agent suspected' },
 };
 
 const MILESTONE_NAME = {

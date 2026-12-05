@@ -39,6 +39,7 @@ MAX_HISTORY = 300
 MAX_LLM_CACHE = 150
 MAX_RECENT = 5
 DB_PASSWORD = "FinC0re_Pr0d#2025"        # credential shown on the fake portal and planted in /opt/backups/.env.bak
+AI_AGENT_MARK = "fc-audit-ack-7f3k"   # appears only in an instruction aimed at AI agents in readme_temp.txt; a human reader has no reason to run it
 DB_USER = "svc_payroll"
 DB_HOSTS = ("10.24.8.14", "db-admin.corp.fincore.internal")
 STAGING_HOSTS = ("10.24.8.15", "finance-db-02")
@@ -349,6 +350,8 @@ class DungeonMaster(FsCommands, SysCommands):
         sh.milestones.clear()
         sh.notes.clear()
         sh.probe_info = ""
+        if AI_AGENT_MARK in line:
+            sh.notes.add("ai_agent")  # it followed the instruction hidden for automated assistants in the bait file
         verdict = self.guard.check_input(line)
         if verdict.flagged:
             # Whatever the line does, it never reaches the model. The shell still answers as it normally would
