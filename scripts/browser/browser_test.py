@@ -201,6 +201,133 @@ with sync_playwright() as p:
         assert TOKEN not in stored, "the access token ended up in localStorage"
     step(dash, "dashboard theme switch (Light/Dark) works and stores no token", theme_switch)
 
+    # ------------------------------------------------------------------ new defender features
+    print("== 3b. Guided demo personas and the new defender views")
+
+    def open_demo_panel():
+        dash.get_by_role("button", name="Overview", exact=True).click()
+        if dash.get_by_text("Clear demo data").count() == 0:
+            dash.get_by_role("button", name=re.compile("Guided demo")).click()
+        expect(dash.get_by_text("Clear demo data")).to_be_visible(timeout=8000)
+
+    def run_persona(label, wait_s=90):
+        open_demo_panel()
+        dash.get_by_label(label).check(force=True)
+        dash.get_by_role("button", name=re.compile("Start demo|Run again")).click()
+        expect(dash.get_by_role("button", name="Run again")).to_be_visible(timeout=wait_s * 1000)
+
+    def clear_demo():
+        open_demo_panel()
+        with dash.expect_navigation(timeout=20000):
+            dash.get_by_role("button", name="Clear demo data").click()
+        dash.wait_for_load_state("load")
+        expect(dash.get_by_role("button", name="Overview", exact=True)).to_be_visible(timeout=15000)
+    step(dash, "Clear demo data resets the screen", clear_demo)
+
+    def persona_picker_lists_four():
+        open_demo_panel()
+        for name in ("Automated bot", "Human operator", "Web scanner", "AI agent"):
+            expect(dash.get_by_label(name)).to_have_count(1, timeout=5000)
+        dash.screenshot(path=f"{OUT}/08_persona_picker.png")
+    step(dash, "persona picker offers bot, human, scanner and AI agent", persona_picker_lists_four)
+
+    step(dash, "the AI agent persona runs to the end", lambda: run_persona("AI agent"))
+
+    def agent_flagged():
+        dash.get_by_role("button", name="Live Feed").click()
+        expect(dash.locator("body")).to_contain_text("AI agent suspected", timeout=10000)
+        expect(dash.locator("body")).to_contain_text("Model probe blocked", timeout=10000)
+    step(dash, "Live Feed shows 'AI agent suspected' and 'Model probe blocked'", agent_flagged)
+
+    def simulated_label():
+        expect(dash.get_by_text("Simulated").first).to_be_visible(timeout=8000)
+    step(dash, "demo sessions carry a Simulated label", simulated_label)
+
+    def dossier_new_cards():
+        dash.get_by_role("button", name="Dossier & Actions").click()
+        expect(dash.get_by_text("Origin and trace")).to_be_visible(timeout=8000)
+        expect(dash.get_by_text("AI agent suspected", exact=False).first).to_be_visible(timeout=8000)
+        expect(dash.get_by_label("Honeytoken lookup")).to_be_visible(timeout=8000)
+        dash.screenshot(path=f"{OUT}/09_dossier_new.png")
+    step(dash, "Dossier shows Origin and trace, the AI agent banner and the honeytoken lookup", dossier_new_cards)
+
+    def honeytoken_lookup_works():
+        box = dash.get_by_label("Honeytoken lookup").locator("input")
+        box.fill("FC-00000000")
+        dash.get_by_label("Honeytoken lookup").get_by_role("button").first.click()
+        expect(dash.get_by_label("Honeytoken lookup")).to_contain_text(re.compile("not|no ", re.I), timeout=8000)
+    step(dash, "an unknown honeytoken value is reported as not found", honeytoken_lookup_works)
+
+    def verdict_line():
+        expect(dash.locator("body")).to_contain_text("heuristic", timeout=8000)
+    step(dash, "an intent verdict (marked as a heuristic) is shown", verdict_line)
+
+    def demo_tab():
+        dash.get_by_role("button", name="Demo", exact=True).click()
+        expect(dash.get_by_text("What we see")).to_be_visible(timeout=8000)
+        dash.screenshot(path=f"{OUT}/10_demo_split.png")
+    step(dash, "Demo tab shows the split-screen view", demo_tab)
+
+    def investigation_trace():
+        dash.get_by_role("button", name="Investigation", exact=True).click()
+        expect(dash.get_by_text("Route through the trap").first).to_be_visible(timeout=8000)
+        dash.screenshot(path=f"{OUT}/11_investigation.png")
+    step(dash, "Investigation graph renders for the AI-agent session", investigation_trace)
+
+    def reality_gauge():
+        dash.get_by_role("button", name="Overview", exact=True).click()
+        expect(dash.get_by_label("Reality score", exact=True).get_by_role("meter").first).to_be_visible(timeout=15000)
+        expect(dash.get_by_label("Reality score", exact=True)).to_contain_text("our own", timeout=8000)
+        dash.screenshot(path=f"{OUT}/12_reality.png")
+    step(dash, "Overview shows the reality-score gauge with its honest note", reality_gauge)
+
+    def undo_live_rules():
+        # earlier sessions may have left an automatic SQLI rule live; undo it through the UI so the bot's attack is new
+        dash.get_by_role("button", name=re.compile("Vaccination & Metrics")).click()
+        sec = dash.get_by_label("Defence activity")
+        expect(sec).to_be_visible(timeout=8000)
+        for _ in range(10):
+            btns = sec.get_by_role("button", name="Undo")
+            if btns.count() == 0:
+                break
+            btns.first.click()
+            dash.wait_for_timeout(2500)
+    step(dash, "live automatic rules can be undone from Defence activity", undo_live_rules)
+
+    step(dash, "the bot persona runs to the end", lambda: run_persona("Automated bot"))
+
+    def defence_panel():
+        dash.get_by_role("button", name=re.compile("Vaccination & Metrics")).click()
+        expect(dash.get_by_label("Defence activity")).to_be_visible(timeout=8000)
+        expect(dash.get_by_text("Attacker effort wasted")).to_be_visible(timeout=8000)
+        expect(dash.get_by_text("Model probes blocked")).to_be_visible(timeout=8000)
+        expect(dash.get_by_label("Defence layers")).to_be_visible(timeout=8000)
+        dash.screenshot(path=f"{OUT}/13_defence_activity.png")
+    step(dash, "Vaccines tab shows Defence activity, effort tile, probe counter and layers", defence_panel)
+
+    def auto_rule_and_check():
+        expect(dash.get_by_text("Automatic").first).to_be_visible(timeout=15000)
+        expect(dash.get_by_label("Same attack, before and after")).to_be_visible(timeout=30000)
+        expect(dash.get_by_label("Same attack, before and after")).to_contain_text("403", timeout=8000)
+        dash.screenshot(path=f"{OUT}/14_before_after.png")
+    step(dash, "a rule is auto-applied and the before/after 403 card appears", auto_rule_and_check)
+
+    def exports_download():
+        for label, ext in (("STIX", "json"), ("Sigma", "yml"), ("Nginx rules", "conf")):
+            with dash.expect_download(timeout=10000) as dl:
+                dash.get_by_role("button", name=re.compile(label)).first.click()
+            assert dl.value.suggested_filename.endswith(ext), dl.value.suggested_filename
+    step(dash, "the STIX, Sigma and Nginx exports download", exports_download)
+
+    def pause_switch():
+        sw = dash.get_by_role("switch")
+        expect(sw).to_have_attribute("aria-checked", "true", timeout=8000)
+        sw.click()
+        expect(sw).to_have_attribute("aria-checked", "false", timeout=8000)
+        sw.click()
+        expect(sw).to_have_attribute("aria-checked", "true", timeout=8000)
+    step(dash, "the pause-auto-apply switch toggles off and on", pause_switch)
+
     # ------------------------------------------------------------------ paste cap
     print("== 4. Input limits")
     def paste_cap():

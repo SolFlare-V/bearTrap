@@ -11,6 +11,7 @@ const FETCH = { credentials: 'include' };
 const WATCH = {
   bot: 'Watch the Live Feed fill quickly, the threat level rise, and a vaccination rule appear in Defense.',
   human: 'Watch the marker slide along the attack map: backups, credential, database, persistence. A canary alert fires at the end.',
+  agent: 'Watch for the AI agent suspected banner in the dossier and a model probe blocked entry in the Live Feed.',
   scanner: 'Watch the scanner probes land on fake file routes and the injection payloads get drafted into rules.',
 };
 
@@ -144,7 +145,7 @@ export default function DemoTour({ onSelectSession, onUnauthorized }) {
       </button>
 
       {expanded && personas.length > 0 && (
-        <fieldset className="mt-2 grid gap-2 sm:grid-cols-3" disabled={running}>
+        <fieldset className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-4" disabled={running}>
           <legend className="sr-only">Choose an attacker</legend>
           {personas.map((p) => (
             <label
