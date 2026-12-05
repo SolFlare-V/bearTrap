@@ -25,7 +25,7 @@ jobs:
       - name: Unit tests
         working-directory: backend
         run: |
-          for t in phase3_shell_unit phase3_ghost_unit phase3_llm_unit phase3_fs_seed_check phase4_unit llm_guard_unit sqlengine_unit; do
+          for t in phase3_shell_unit phase3_ghost_unit phase3_llm_unit phase3_fs_seed_check phase4_unit llm_guard_unit sqlengine_unit autovax_unit; do
             python ../scripts/tests/$t.py
           done
       - name: CSP hash matches the dashboard inline script

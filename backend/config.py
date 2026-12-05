@@ -55,6 +55,8 @@ class Settings:
     llm_per_ip_per_min: int = 20   # model calls one client may cause per minute
     llm_global_per_min: int = 120  # model calls all clients together may cause per minute
     llm_daily_cap: int = 3000      # model calls per UTC day (a proxy for spend on the optional Gemini fallback)
+    auto_apply: bool = True        # AUTO_APPLY: attack rules apply to the gateway without a click (guardrails in autovax.py)
+    auto_apply_per_hour: int = 12  # most rules the engine may apply by itself per hour
     fs_seed_path: str = "/app/data/fs_seed.json"
     demo_mode: bool = False
     ghost_max_age_s: int = 30
@@ -105,6 +107,8 @@ def load_settings() -> Settings:
         llm_per_ip_per_min=int(_float_env("LLM_PER_IP_PER_MIN", 20)),
         llm_global_per_min=int(_float_env("LLM_GLOBAL_PER_MIN", 120)),
         llm_daily_cap=int(_float_env("LLM_DAILY_CAP", 3000)),
+        auto_apply=_bool_env("AUTO_APPLY", True),
+        auto_apply_per_hour=int(_float_env("AUTO_APPLY_PER_HOUR", 12)),
         fs_seed_path=os.environ.get("FS_SEED_PATH", "/app/data/fs_seed.json").strip(),
         dash_token=dash_token,
         cookie_secret=cookie_secret,

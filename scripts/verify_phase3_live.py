@@ -101,7 +101,8 @@ async def main():
     llm = h.get("llm", {})
     check(h.get("status") == "ok", "engine health ok", h.get("status"))
     check(llm.get("provider") == "ollama" and llm.get("fallback") == "gemini", "primary = ollama, fallback = gemini", llm.get("provider"))
-    check(llm.get("status", {}).get("fallback", {}).get("model") == "gemini-3.1-flash-lite", "fallback model is gemini-3.1-flash-lite")
+    fb = llm.get("status", {}).get("fallback")  # optional: absent when no Gemini key is configured
+    check(fb is None or fb.get("model") == "gemini-3.1-flash-lite", "fallback (if configured) is gemini-3.1-flash-lite")
     check(llm.get("status", {}).get("primary", {}).get("model") == "llama3.2:3b", "primary model is llama3.2:3b")
     check("AQ." not in json.dumps(h), "the API key never appears in the health output")
 

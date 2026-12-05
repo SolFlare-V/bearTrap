@@ -291,6 +291,8 @@ t_send = time.monotonic()
 term_ws.send_text(json.dumps({"cmd": "echo phase2_\x00probe"}))
 # The defender sees the event at once; the attacker's reply is deliberately delayed by the tarpit (M2).
 dash_msg = json.loads(dash_ws.recv_text(1.0))
+while dash_msg.get("type") != "event":  # session / profile messages can arrive first
+    dash_msg = json.loads(dash_ws.recv_text(1.0))
 elapsed_ms = (time.monotonic() - t_send) * 1000
 reply = term_ws.recv_text(4.0)
 assert_true("phase2_probe" in reply, "shell strips NUL bytes and echoes the command")

@@ -72,6 +72,8 @@ async def main() -> int:
     try:
         # ------------------------------------------------------------------ 1. Bot attack + SQLi rule
         print("== 1. Bot classification + MITRE + PENDING rule")
+        # rules are de-duplicated per attack, so start from a clean slate for the one this test creates
+        await pool.execute("DELETE FROM rules WHERE attack = 'SQLI' AND status <> 'APPLIED' OR (attack = 'SQLI' AND auto)")
         async with httpx.AsyncClient(headers={"User-Agent": "python-requests/2.31.0"}, timeout=15.0) as bot:
             r = await bot.post(f"{PUB}/api/v1/auth/login", json={"username": "' OR 1=1 --", "password": "x"})
             check(r.status_code == 200, "SQLi login succeeds in decoy")
@@ -95,7 +97,7 @@ async def main() -> int:
 
         rules = (await dash.get(f"{DASH}/api/rules", params={"session_id": bot_sid}, headers=LOCAL)).json()["rules"]
         sqli_rules = [ru for ru in rules if ru["attack"] == "SQLI"]
-        check(len(sqli_rules) >= 1 and sqli_rules[0]["status"] == "PENDING", "SQLi created PENDING rule")
+        check(len(sqli_rules) >= 1 and sqli_rules[0]["status"] in ("PENDING", "APPLIED"), "SQLi created a rule (PENDING, or auto-applied by the engine)")
         sqli_rule_id = sqli_rules[0]["id"]
 
         # ------------------------------------------------------------------ 2. Human attack + canaries
@@ -155,6 +157,13 @@ async def main() -> int:
         # ------------------------------------------------------------------ 3. Vaccination approve, block, undo, bad-rule safety
         print("== 3. Auto-Vaccination approve -> Nginx block -> undo -> safety")
         async with httpx.AsyncClient(timeout=10.0) as probe:
+            cur = (await dash.get(f"{DASH}/api/rules", params={"session_id": bot_sid}, headers=LOCAL)).json()["rules"]
+            cur = [ru for ru in cur if ru["id"] == sqli_rule_id]
+            if cur and cur[0]["status"] == "APPLIED" and cur[0].get("auto"):
+                auto_hit = await probe.get(f"{PUB}/?q=union%20select")
+                check(auto_hit.status_code == 403, f"auto-applied rule already blocks at the gateway -> 403 (got {auto_hit.status_code})")
+                r_u = await dash.post(f"{DASH}/api/vaccinate/{sqli_rule_id}/undo", headers=LOCAL)
+                check(r_u.status_code == 200, "defender can undo an auto-applied rule")
             pre = await probe.get(f"{PUB}/?q=union%20select")
             check(pre.status_code == 200, f"before vaccination GET /?q=union%20select -> 200 (got {pre.status_code})")
 

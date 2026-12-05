@@ -109,6 +109,25 @@ services:
     pids_limit: 200
     restart: unless-stopped
 
+  # One-shot: applies db/migrations/*.sql with the admin role (the application role has no DDL rights). Idempotent.
+  db-migrate:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGUSER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      PGDATABASE: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      PGHOST: postgres
+    volumes:
+      - ./db/migrations:/migrations:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["for f in /migrations/*.sql; do psql -v ON_ERROR_STOP=1 -q -f \"$$f\" || exit 1; done"]
+    networks: [backend_net]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
   decoy:
     build: ./decoy-container
     image: beartrap-decoy:local
@@ -142,6 +161,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
       decoy:
         condition: service_healthy
       init-perms:
@@ -159,6 +180,11 @@ services:
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
       GEMINI_TIMEOUT_S: ${GEMINI_TIMEOUT_S:-7}
       LLM_CALLS_PER_SESSION: ${LLM_CALLS_PER_SESSION:-40}
+      LLM_PER_IP_PER_MIN: ${LLM_PER_IP_PER_MIN:-20}
+      LLM_GLOBAL_PER_MIN: ${LLM_GLOBAL_PER_MIN:-120}
+      LLM_DAILY_CAP: ${LLM_DAILY_CAP:-3000}
+      AUTO_APPLY: ${AUTO_APPLY:-true}
+      AUTO_APPLY_PER_HOUR: ${AUTO_APPLY_PER_HOUR:-12}
       DASH_TOKEN: ${DASH_TOKEN:-}
       COOKIE_SECRET: ${COOKIE_SECRET:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}

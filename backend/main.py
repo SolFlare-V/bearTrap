@@ -28,12 +28,14 @@ from defender_auth import (
     require_defender,
 )
 from middleware import canaries, llm_guard, profiler, sysinfo
+from middleware.autovax import AutoVaccinator
 from middleware.demo_runner import DemoRunner
 from middleware.dungeon_master import DB_SYSTEM_PROMPT, SYSTEM_PROMPT, DungeonMaster, attacker_key_for
 from middleware.llm_adapter import build_router
 from middleware.vaccinator import Vaccinator, build_iptables_snippet, is_allowlisted_ip
 from middleware.vfs import Seed
 from routes import decoys as decoy_routes
+from routes import defense as defense_routes
 from routes import demo as demo_routes
 from ws_manager import DashboardHub
 
@@ -70,6 +72,11 @@ async def lifespan(app: FastAPI):
     app.state.mitre = profiler.MitreMapper()
     app.state.vaccinator = Vaccinator(exchange_dir=settings.exchange_dir)
     app.state.demo = DemoRunner()
+    app.state.autovax = AutoVaccinator(
+        pool=app.state.pool, hub=app.state.hub, vaccinator=app.state.vaccinator,
+        enabled_default=settings.auto_apply, cap_per_hour=settings.auto_apply_per_hour,
+    )
+    app.state.autovax.start_sweeper()
     await canaries.ensure_planted_credentials(app.state.pool)
     app.state.warmup = asyncio.create_task(_warmup_llm(router))
     app.state.sweeper = asyncio.create_task(_session_sweeper(app))
@@ -81,6 +88,7 @@ async def lifespan(app: FastAPI):
     finally:
         app.state.warmup.cancel()
         app.state.sweeper.cancel()
+        await app.state.autovax.stop()
         await app.state.demo.stop()
         await router.aclose()
         await app.state.pool.close()
@@ -263,7 +271,9 @@ async def _resolve_or_create_portal_session(request: Request, ip: str) -> tuple[
 async def _check_engine_vaccine(payload: str) -> dict[str, Any] | None:
     if not payload:
         return None
-    applied = await database.list_applied_rules(app.state.pool)
+    # Rules the engine applied by itself protect the gateway only. Inside the decoy a recognised attacker is diverted deeper,
+    # never cut off; only rules a person approved also act on the decoy's own input.
+    applied = [r for r in await database.list_applied_rules(app.state.pool) if not r.get("auto")]
     return app.state.vaccinator.matches_applied(payload, applied)
 
 
@@ -302,6 +312,11 @@ async def _post_event_intelligence(
         )
         if created:
             await hub.broadcast("rule_created", sid, rule)
+            app.state.autovax.schedule(rule, session)
+        elif rule.get("status") == "APPLIED":
+            await app.state.autovax.renew(rule)
+        elif rule.get("status") == "PENDING" and (not rule.get("hold_reason") or str(rule["hold_reason"]).startswith("hourly")):
+            app.state.autovax.schedule(rule, session)  # it was only waiting (paused, or the hourly cap was full)
 
     # 2. Credential canary check (planted fake passwords / API keys)
     candidates = list(secrets_hint or []) + canaries.extract_secrets_from_text(input_payload)
@@ -943,6 +958,7 @@ async def api_vaccinate(rule_id: int) -> JSONResponse:
 
     if ok:
         updated = await database.update_rule_status(app.state.pool, rule_id, "APPLIED")
+        await app.state.autovax.audit(rule_id, "approve", "defender", f"{rule['attack']} rule approved by a person")
         await app.state.hub.broadcast("rule_updated", rule.get("session_id") or "", updated)
         if rule.get("session_id"):
             sess = await database.get_session(app.state.pool, rule["session_id"])
@@ -979,6 +995,7 @@ async def api_vaccinate_undo(rule_id: int) -> JSONResponse:
         return JSONResponse({"ok": False, "detail": message}, status_code=422)
 
     updated = await database.update_rule_status(app.state.pool, rule_id, "ROLLED_BACK")
+    await app.state.autovax.audit(rule_id, "undo", "defender", f"{rule['attack']} rule rolled back by a person")
     await app.state.hub.broadcast("rule_updated", rule.get("session_id") or "", updated)
     if rule.get("session_id"):
         sess = await database.get_session(app.state.pool, rule["session_id"])
@@ -1143,6 +1160,7 @@ async def ws_dashboard(websocket: WebSocket) -> None:
 
 app.include_router(DEFENDER_ROUTER)
 app.include_router(demo_routes.build_router(require_defender))
+app.include_router(defense_routes.build_router(require_defender))
 app.include_router(
     decoy_routes.build_router(
         decoy_routes.DecoyContext(

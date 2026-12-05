@@ -15,7 +15,7 @@ log = logging.getLogger("beartrap.db")
 MAX_SESSIONS_PER_IP_10MIN = 300
 
 EXPECTED_TABLES = frozenset(
-    {"world_state", "sessions", "events", "milestones", "canaries", "rules"}
+    {"world_state", "sessions", "events", "milestones", "canaries", "rules", "defense_audit", "app_settings"}
 )
 
 
@@ -630,7 +630,7 @@ async def create_rule_if_new(
     """Create a PENDING rule unless an active PENDING or APPLIED rule with the same (attack, signature) exists."""
     existing = await pool.fetchrow(
         """
-        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at
+        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
         FROM rules
         WHERE attack = $1 AND signature = $2 AND status IN ('PENDING', 'APPLIED')
         ORDER BY id DESC
@@ -645,7 +645,7 @@ async def create_rule_if_new(
         """
         INSERT INTO rules (session_id, attack, signature, nginx_rule, iptables_rule, status)
         VALUES ($1::uuid, $2, $3, $4, $5, 'PENDING')
-        RETURNING id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at
+        RETURNING id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
         """,
         session_id,
         attack[:50],
@@ -675,7 +675,7 @@ async def list_rules(
     params.append(max(1, min(limit, 500)))
     rows = await pool.fetch(
         f"""
-        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at
+        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
         FROM rules
         {where}
         ORDER BY id DESC
@@ -689,7 +689,7 @@ async def list_rules(
 async def get_rule(pool: asyncpg.Pool, rule_id: int) -> dict[str, Any] | None:
     row = await pool.fetchrow(
         """
-        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at
+        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
         FROM rules
         WHERE id = $1
         """,
@@ -703,9 +703,12 @@ async def update_rule_status(pool: asyncpg.Pool, rule_id: int, status: str) -> d
         """
         UPDATE rules
         SET status = $2::varchar,
-            applied_at = CASE WHEN $2::varchar = 'APPLIED' THEN now() ELSE applied_at END
+            applied_at = CASE WHEN $2::varchar = 'APPLIED' THEN now() ELSE applied_at END,
+            hold_reason = CASE WHEN $2::varchar IN ('APPLIED', 'ROLLED_BACK') THEN NULL ELSE hold_reason END,
+            auto = CASE WHEN $2::varchar = 'APPLIED' THEN FALSE ELSE auto END,
+            expires_at = CASE WHEN $2::varchar = 'APPLIED' THEN NULL ELSE expires_at END
         WHERE id = $1
-        RETURNING id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at
+        RETURNING id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
         """,
         rule_id,
         status,
@@ -713,10 +716,111 @@ async def update_rule_status(pool: asyncpg.Pool, rule_id: int, status: str) -> d
     return _serialize_row(row) if row else None
 
 
+async def mark_rule_auto_applied(pool: asyncpg.Pool, rule_id: int, ttl_s: int) -> dict[str, Any] | None:
+    """The engine applied this rule by itself: APPLIED, flagged auto, with an expiry."""
+    row = await pool.fetchrow(
+        """
+        UPDATE rules
+        SET status = 'APPLIED', auto = TRUE, applied_at = now(), hold_reason = NULL,
+            expires_at = now() + make_interval(secs => $2::int)
+        WHERE id = $1
+        RETURNING id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
+        """,
+        rule_id,
+        ttl_s,
+    )
+    return _serialize_row(row) if row else None
+
+
+async def hold_rule(pool: asyncpg.Pool, rule_id: int, reason: str) -> dict[str, Any] | None:
+    """Keep a rule PENDING for a person to review, and say why."""
+    row = await pool.fetchrow(
+        """
+        UPDATE rules SET hold_reason = $2
+        WHERE id = $1 AND status = 'PENDING'
+        RETURNING id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
+        """,
+        rule_id,
+        reason[:300],
+    )
+    return _serialize_row(row) if row else None
+
+
+async def renew_auto_rule(pool: asyncpg.Pool, rule_id: int, ttl_s: int) -> dict[str, Any] | None:
+    """The attack was seen again: push the expiry of an auto rule out (never shortens it)."""
+    row = await pool.fetchrow(
+        """
+        UPDATE rules SET expires_at = GREATEST(expires_at, now() + make_interval(secs => $2::int))
+        WHERE id = $1 AND auto AND status = 'APPLIED'
+        RETURNING id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
+        """,
+        rule_id,
+        ttl_s,
+    )
+    return _serialize_row(row) if row else None
+
+
+async def list_expired_auto_rules(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+    rows = await pool.fetch(
+        """
+        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
+        FROM rules WHERE status = 'APPLIED' AND auto AND expires_at IS NOT NULL AND expires_at <= now()
+        ORDER BY id
+        """
+    )
+    return [_serialize_row(r) for r in rows]
+
+
+async def add_audit(pool: asyncpg.Pool, *, rule_id: int | None, action: str, actor: str, detail: str = "") -> dict[str, Any]:
+    row = await pool.fetchrow(
+        """
+        INSERT INTO defense_audit (rule_id, action, actor, detail) VALUES ($1, $2, $3, $4)
+        RETURNING id, rule_id, action, actor, detail, created_at
+        """,
+        rule_id,
+        action[:20],
+        actor[:12],
+        _clean_text(detail, 500) or "",
+    )
+    return _serialize_row(row)
+
+
+async def list_audit(pool: asyncpg.Pool, limit: int = 100) -> list[dict[str, Any]]:
+    rows = await pool.fetch(
+        "SELECT id, rule_id, action, actor, detail, created_at FROM defense_audit ORDER BY id DESC LIMIT $1",
+        max(1, min(limit, 500)),
+    )
+    return [_serialize_row(r) for r in rows]
+
+
+async def count_audit_since(pool: asyncpg.Pool, action: str, seconds: int) -> int:
+    return int(
+        await pool.fetchval(
+            "SELECT COUNT(*) FROM defense_audit WHERE action = $1 AND created_at > now() - make_interval(secs => $2::int)",
+            action,
+            seconds,
+        )
+        or 0
+    )
+
+
+async def get_setting(pool: asyncpg.Pool, key: str, default: str | None = None) -> str | None:
+    val = await pool.fetchval("SELECT value FROM app_settings WHERE key = $1", key)
+    return default if val is None else str(val)
+
+
+async def set_setting(pool: asyncpg.Pool, key: str, value: str) -> None:
+    await pool.execute(
+        "INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        key[:40],
+        value[:200],
+    )
+
+
 async def list_applied_rules(pool: asyncpg.Pool) -> list[dict[str, Any]]:
     rows = await pool.fetch(
         """
-        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at
+        SELECT id, session_id, attack, signature, nginx_rule, iptables_rule, status, applied_at, created_at, auto, expires_at, hold_reason
         FROM rules
         WHERE status = 'APPLIED'
         ORDER BY id ASC
