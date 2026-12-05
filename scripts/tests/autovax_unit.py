@@ -135,9 +135,9 @@ class FakeVaccinator:
         return True, "applied"
 
 
-def new_rule(rid, signature, attack="SQLI"):
+def new_rule(rid, signature, attack="SQLI", target="honeynet"):
     RULES[rid] = {"id": rid, "session_id": None, "attack": attack, "signature": signature, "nginx_rule": f'if ($request_uri ~* "{signature}") {{ return 403; }}',
-                  "status": "PENDING", "auto": False, "expires_at": None, "hold_reason": None}
+                  "status": "PENDING", "auto": False, "expires_at": None, "hold_reason": None, "target": target}
     return _snapshot(RULES[rid])
 
 
@@ -233,6 +233,33 @@ async def main() -> int:
     await avp._verify(sql, 200)
     check(any(a["action"] == "verify" and "200 before, 403 after" in a["detail"] for a in AUDIT[n_audit:]), "the audit records 200 before and 403 after")
     check(any(k == "defence_activity" and p.get("after") == 403 for k, p in hub.messages), "the dashboard is told the gateway now refuses it")
+    print("== 5. Target-aware rules")
+    safe = "(%3cscript|javascript:)"
+    d = autovax.decide({"signature": safe, "target": "honeynet"}, enabled=True, applied_last_hour=0, cap_per_hour=12)
+    check(d.action == "apply", "honeynet target behaves as before (benign-safe rule applies)", d.reason)
+    d = autovax.decide({"signature": safe}, enabled=True, applied_last_hour=0, cap_per_hour=12)
+    check(d.action == "apply", "a rule with no target defaults to honeynet behaviour", d.reason)
+    d = autovax.decide({"signature": safe, "target": "real"}, enabled=True, applied_last_hour=0, cap_per_hour=12)
+    check(d.action == "hold" and "Real server" in d.reason and "approval" in d.reason, "real target: benign-safe rule is still held", d.reason)
+    d = autovax.decide({"signature": safe, "target": "real"}, enabled=False, applied_last_hour=0, cap_per_hour=12)
+    check(d.action == "hold", "real target is held even when auto-apply is paused")
+    avr = autovax.AutoVaccinator(pool=None, hub=hub, vaccinator=vac, enabled_default=True, cap_per_hour=50)
+    live_before = [r["id"] for r in vac.live]
+    n_audit = len(AUDIT)
+    rr = new_rule(80, "(wget%20http)", "RCE", target="real")
+    await avr.process(rr, None)
+    check(RULES[80]["status"] == "PENDING" and "Real server" in (RULES[80]["hold_reason"] or ""), "real rule stays PENDING with a clear hold reason")
+    check([r["id"] for r in vac.live] == live_before, "and never reached the gateway")
+    check(any(a["action"] == "hold" and a["rule_id"] == 80 for a in AUDIT[n_audit:]), "the real-server hold is audited")
+    check(not any(a["action"] == "auto_apply" and a["rule_id"] == 80 for a in AUDIT), "no auto_apply audit for a real rule")
+    ho = new_rule(81, "(wget%20http)", "RCE")
+    await avr.process(ho, None)
+    check(RULES[81]["status"] == "APPLIED" and RULES[81]["auto"], "a honeynet rule with the same pattern still auto-applies")
+    import inspect
+    check(inspect.signature(database.create_rule_if_new).parameters["target"].default == "honeynet", "database.create_rule_if_new accepts target (default honeynet)")
+    await _update_status(None, 80, "APPLIED")
+    check(RULES[80]["status"] == "APPLIED" and RULES[80]["target"] == "real", "an explicit approval applies a real rule")
+
     print(f"\nRESULT: {passed} passed, {failed} failed")
     return 1 if failed else 0
 

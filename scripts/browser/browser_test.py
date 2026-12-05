@@ -328,6 +328,48 @@ with sync_playwright() as p:
         expect(sw).to_have_attribute("aria-checked", "true", timeout=8000)
     step(dash, "the pause-auto-apply switch toggles off and on", pause_switch)
 
+    # ------------------------------------------------------------------ honeynet, routing, layout
+    print("== 3c. Honeynet pivot, real-server routing panel, layout")
+
+    def pivot_run():
+        run_persona("Lateral mover", wait_s=120)
+    step(dash, "the lateral-mover persona pivots across the honeynet", pivot_run)
+
+    def honeynet_view():
+        dash.get_by_role("button", name="Investigation", exact=True).click()
+        expect(dash.get_by_text("Simulated honeynet", exact=False).first).to_be_visible(timeout=10000)
+        expect(dash.get_by_text("emulated", exact=False).first).to_be_visible(timeout=8000)
+        dash.screenshot(path=f"{OUT}/15_honeynet.png")
+    step(dash, "Investigation shows the emulated honeynet hops", honeynet_view)
+
+    def routing_panel():
+        dash.get_by_role("button", name=re.compile("Vaccination & Metrics")).click()
+        expect(dash.get_by_text("Real server routing", exact=False).first).to_be_visible(timeout=10000)
+        expect(dash.get_by_text("Honeynet", exact=True).first).to_be_visible(timeout=8000)
+    step(dash, "Vaccines tab shows the real-server routing panel and target badges", routing_panel)
+
+    def demo_no_overlap():
+        dash.get_by_role("button", name="Demo", exact=True).click()
+        expect(dash.get_by_text("What we see")).to_be_visible(timeout=8000)
+        ok = dash.evaluate("""() => {
+          const grid = document.querySelector('section[aria-label="Defender view"]').parentElement;
+          const card = document.querySelector('section[aria-label="Same attack, before and after"]');
+          if (!grid || !card) return 'missing';
+          return card.getBoundingClientRect().top >= grid.getBoundingClientRect().bottom - 1 ? 'ok' : 'overlap';
+        }""")
+        assert ok == "ok", ok
+    step(dash, "Demo tab: the before/after card does not overlap the split view", demo_no_overlap)
+
+    def no_page_scroll():
+        dash.mouse.move(700, 500)
+        for _ in range(12):
+            dash.mouse.wheel(0, 4000)
+        dash.evaluate("() => { document.body.scrollIntoView(false); window.scrollTo(0, 99999); }")
+        top = dash.evaluate("() => [window.scrollY, document.scrollingElement.scrollTop, document.getElementById('root').scrollTop]")
+        assert top == [0, 0, 0], top
+        expect(dash.get_by_role("button", name="Overview", exact=True)).to_be_visible(timeout=5000)
+    step(dash, "scrolling hard never leaves a blank page", no_page_scroll)
+
     # ------------------------------------------------------------------ paste cap
     print("== 4. Input limits")
     def paste_cap():

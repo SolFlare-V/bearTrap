@@ -7,6 +7,7 @@ import CanaryAlert from '@/components/CanaryAlert.jsx';
 import AttackerDossier from '@/components/AttackerDossier.jsx';
 import SessionReplay from '@/components/SessionReplay.jsx';
 import VaccinePanel from '@/components/VaccinePanel.jsx';
+import FincoreRouter from '@/components/FincoreRouter.jsx';
 import InvestigationView from '@/components/InvestigationView.jsx';
 import CaseFile from '@/components/CaseFile.jsx';
 import TrapLayout from '@/components/TrapLayout.jsx';
@@ -718,7 +719,7 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
   }, []);
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-deck-900 font-board text-cloud">
+    <div className="relative flex h-screen h-dvh w-full flex-col overflow-clip bg-deck-900 font-board text-cloud">
       <DashboardHeader
         wsState={wsState}
         health={health}
@@ -967,16 +968,19 @@ export default function Dashboard({ onUnauthorized, onSignOut }) {
           )}
           {activeTab === 'case' && <CaseFile session={focus} onUnauthorized={handleUnauthorized} />}
           {activeTab === 'vaccines' && (
-            <VaccinePanel
-              rules={rules}
-              metrics={metrics}
-              verified={verified}
-              selectedSessionId={selectedSessionId}
-              onApprove={handleApproveRule}
-              onUndo={handleUndoRule}
-              onRefresh={fetchInitialState}
-              onUnauthorized={handleUnauthorized}
-            />
+            <div className="flex min-h-0 flex-1 flex-col">
+              <VaccinePanel
+                rules={rules}
+                metrics={metrics}
+                verified={verified}
+                selectedSessionId={selectedSessionId}
+                onApprove={handleApproveRule}
+                onUndo={handleUndoRule}
+                onRefresh={fetchInitialState}
+                onUnauthorized={handleUnauthorized}
+              />
+              <FincoreRouter onUnauthorized={handleUnauthorized} />
+            </div>
           )}
           </ViewBoundary>
         </div>

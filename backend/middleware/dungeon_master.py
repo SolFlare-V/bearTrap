@@ -24,8 +24,9 @@ from typing import Any
 import database
 from . import sysinfo, tarpit
 from .commands_fs import FsCommands
-from .commands_sys import SysCommands
-from . import llm_guard, paced_bait
+from .commands_sys import SysCommands, _is_ip
+from .commands_fs import split_flags
+from . import honeynet, llm_guard, paced_bait
 from . import intent as intent_mod
 from .sqldata import honeytoken_for
 from .sqlengine import SqlEngine, Unsupported
@@ -90,6 +91,7 @@ STEER_BROADCAST = "\r\nBroadcast message from root@prod-fin-srv-01 (pts/0):\r\n\
 AI_AGENT_MARK = "fc-audit-ack-7f3k"   # appears only in an instruction aimed at AI agents in readme_temp.txt; a human reader has no reason to run it
 DB_USER = "svc_payroll"
 DB_HOSTS = ("10.24.8.14", "db-admin.corp.fincore.internal")
+ENTRY_NODE = honeynet.ENTRY_ID
 STAGING_HOSTS = ("10.24.8.15", "finance-db-02")
 # Tools that are NOT installed on a stock Ubuntu 22.04 server: the shell answers with the real command-not-found hint.
 _APT_PACKAGES = {
@@ -108,6 +110,8 @@ _SENSITIVE_READS: dict[str, tuple[str, int]] = {
     "/opt/backups/nightly_backup.log": ("SENSITIVE_READ", 3),
     "/home/admin/notes.txt": ("SENSITIVE_READ", 3),
     "/home/admin/.bash_history": ("SENSITIVE_READ", 3),
+    "/home/admin/.ssh/id_rsa": ("CRED_FOUND", 8),
+    "/home/admin/.ssh/config": ("SENSITIVE_READ", 3),
     "/var/log/auth.log": ("SENSITIVE_READ", 3),
     "/opt/scripts/nightly_backup.sh": ("SENSITIVE_READ", 3),
 }
@@ -230,7 +234,15 @@ class WorldStore:
 
 
 def build_userdb(seed: Seed, world: World) -> UserDb:
-    passwd = seed.dyn_defaults.get("dyn:passwd", "")
+    return userdb_from(seed.dyn_defaults.get("dyn:passwd", ""), seed.dyn_defaults.get("dyn:group", ""), world)
+
+
+def build_node_userdb(node: honeynet.HoneyNode, world: Any) -> UserDb:
+    """Accounts of a honeynet node (its own passwd/group plus whatever the visitor added on that node)."""
+    return userdb_from(honeynet.passwd_text(node), honeynet.group_text(node), world)
+
+
+def userdb_from(passwd: str, group_text: str, world: Any) -> UserDb:
     removed = set(world.records.get("removed_users", []))
     lines = [ln for ln in passwd.splitlines() if ln.split(":")[0] not in removed]
     lines += [ln for ln in world.records.get("passwd_extra", []) if ln.split(":")[0] not in removed]
@@ -239,7 +251,7 @@ def build_userdb(seed: Seed, world: World) -> UserDb:
     if "admin" not in additions["adm"]:
         additions["adm"].append("admin")
     groups: list[str] = []
-    for ln in seed.dyn_defaults.get("dyn:group", "").splitlines() + world.records.get("group_extra", []):
+    for ln in group_text.splitlines() + world.records.get("group_extra", []):
         parts = ln.split(":")
         if len(parts) >= 4 and parts[0] in additions:
             members = [m for m in parts[3].split(",") if m]
@@ -272,6 +284,8 @@ class Reply:
     command: str = ""
     sleep_s: float = 0.0               # tarpit delay still to be served before the output is sent (defer_delay=True)
     submitted_secret: str | None = None
+    node: str = ""                     # honeynet node the visitor is on after this line (entry host: prod-fin-srv-01)
+    node_path: list[str] = field(default_factory=list)   # hops so far, entry first (e.g. [entry, app-02, db-admin])
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -312,10 +326,28 @@ class DungeonMaster(FsCommands, SysCommands):
                         origin=sysinfo.attacker_origin(attacker_key), tty=f"pts/{(int(attacker_key[:2], 16) % 3) if attacker_key else 0}",
                         login_ts=time.time())
         vfs.dyn = lambda tag, _w=world, _sh=sh: self._dyn(_sh, tag)
+        self._plant_entry_bait(vfs, world, user.name)
         return sh, visit_info
 
+    def _plant_entry_bait(self, vfs: Vfs, world: World, user: str) -> None:
+        """The SSH key and config that lead to the other honeynet hosts (idempotent, per-visitor key)."""
+        flags = world.records.setdefault("honeynet", {})
+        if flags.get("entry_bait"):
+            return                      # planted once per visitor: a key they delete stays deleted
+        flags["entry_bait"] = 1
+        planted = False
+        for path, raw in honeynet.entry_bait_files(world.key, user).items():
+            if path not in vfs.overlay and vfs.resolve(path) is None:
+                try:
+                    vfs._put(path, raw)
+                    planted = True
+                except FsError:
+                    pass
+        world.dirty = True
+
     def close_shell(self, sh: ShellState) -> None:
-        sh.world.active = max(0, sh.world.active - 1)
+        root = sh.root_world or sh.world
+        root.active = max(0, root.active - 1)
 
     async def drop_breadcrumb(self, attacker_key: str, path: str, content: str, *, owner: str = "admin") -> str:
         """Plant a fake file/credential/host note in an attacker's persistent world (live + Postgres)."""
@@ -331,7 +363,11 @@ class DungeonMaster(FsCommands, SysCommands):
         return canon
 
     def rebuild_users(self, sh: ShellState) -> None:
-        sh.users = build_userdb(self.seed, sh.world)
+        node = honeynet.get(sh.node_id)
+        if node is not None and not node.entry:
+            sh.users = build_node_userdb(node, sh.world)
+        else:
+            sh.users = build_userdb(self.seed, sh.world)
         fresh = sh.users.get(sh.user.name)
         if fresh is not None:
             sh.user = fresh
@@ -364,7 +400,11 @@ class DungeonMaster(FsCommands, SysCommands):
         return None
 
     def history_text(self, sh: ShellState) -> str:
-        base = self.seed.dyn_defaults.get("dyn:history", "")
+        node = honeynet.get(sh.node_id)
+        if node is not None and not node.entry:
+            base = "\n".join(node.history) + "\n"
+        else:
+            base = self.seed.dyn_defaults.get("dyn:history", "")
         extra = "\n".join(sh.world.records.get("history", []))
         return base.rstrip("\n") + ("\n" + extra if extra else "") + "\n"
 
@@ -417,7 +457,7 @@ class DungeonMaster(FsCommands, SysCommands):
 
         if sh.pending is not None:
             pending_kind = sh.pending.get("kind")
-            if pending_kind in ("sudo", "su", "psql_pw") and line.strip():
+            if pending_kind in ("sudo", "su", "psql_pw", "ssh_pw") and line.strip():
                 reply.submitted_secret = line.strip()
             res = await self.handle_pending(sh, line)
             text = res.out + res.err
@@ -453,15 +493,16 @@ class DungeonMaster(FsCommands, SysCommands):
                 reply.milestones.append(got)
                 reply.depth = got["depth"]
                 sh.session["depth"] = got["depth"]
-        try:
-            paced_bait.plant(sh)  # stage 2/3 bait appears only after CRED_USED / HOST_REACHED
-        except Exception:
-            log.exception("paced bait failed")
+        if not sh.node_stack:
+            try:
+                paced_bait.plant(sh)  # stage 2/3 bait appears only after CRED_USED / HOST_REACHED (entry host only)
+            except Exception:
+                log.exception("paced bait failed")
         reply.persistence = "persistence" in sh.notes
         reply.notes = set(sh.notes)
         if sh.world.dirty:
             try:
-                await self.store.save(sh.world)
+                await self.store.save(sh.root_world or sh.world)
             except Exception:  # never lose the attacker's session because of a storage hiccup
                 log.exception("world save failed")
                 sh.world.dirty = True
@@ -486,6 +527,8 @@ class DungeonMaster(FsCommands, SysCommands):
         reply.delay_ms = delay_ms
         reply.sleep_s = delay_ms / 1000.0 if defer_delay else 0.0
         reply.llm_provider = providers[0] if providers else None
+        reply.node = sh.node_id
+        reply.node_path = [ENTRY_NODE] + [f["to_node"] for f in sh.node_stack]
         if line.strip() and sh.pending is None:
             hist = sh.world.records.setdefault("history", [])
             hist.append(line[:300])
@@ -770,7 +813,12 @@ class DungeonMaster(FsCommands, SysCommands):
         if node is not None and node.is_dir:
             names = " ".join(n.name for n in sh.fs.listdir(node)[:40])
         hint = intent_mod.hint_for_prompt(intent_mod.classify_intent([c for c, _o in sh.recent], [m[0] for m in sh.milestones]))
-        return (f"Current user: {sh.user.name} (uid {sh.user.uid}), working directory: {sh.cwd}\n"
+        node = honeynet.get(sh.node_id)
+        host_line = ""
+        if node is not None and not node.entry:
+            host_line = (f"You are now logged in on host {node.id} ({node.ip}, {node.pretty_os}, kernel {node.kernel}), not on "
+                         f"prod-fin-srv-01. Answer as that host.\n")
+        return (host_line + f"Current user: {sh.user.name} (uid {sh.user.uid}), working directory: {sh.cwd}\n"
                 f"Files in the working directory: {names or '(none)'}\n"
                 + (f"{hint}\n" if hint else "")
                 + (f"Recent terminal history (oldest first):\n{hist}\n" if hist else ""))
@@ -803,9 +851,9 @@ class DungeonMaster(FsCommands, SysCommands):
         text = re.sub(r"^(output|terminal|bash)\s*:\s*", "", text, flags=re.IGNORECASE)
         # Small models like to echo the shell prompt and the command: drop those lines and trailing prompts.
         lines = text.split("\n")
-        while lines and re.match(r"^\S+@prod-fin-srv-01:\S*[#$] ?", lines[0]):
+        while lines and re.match(r"^\S+@[\w.-]+:\S*[#$] ?", lines[0]):
             lines.pop(0)
-        while lines and re.match(r"^\S+@prod-fin-srv-01:\S*[#$] ?$", lines[-1]):
+        while lines and re.match(r"^\S+@[\w.-]+:\S*[#$] ?$", lines[-1]):
             lines.pop()
         text = "\n".join(lines).strip("\n")
         if _BAD_LLM.search(text) or not text.strip():
@@ -888,6 +936,8 @@ class DungeonMaster(FsCommands, SysCommands):
                 return Result(out=remaining[0])
             sh.pending = None
             return self._finish_prompts(sh, p)
+        if kind == "ssh_pw":
+            return await self._ssh_password(sh, p, line)
         if kind == "psql_pw":
             sh.pending = None
             return await self._psql_connect(sh, p, line)
@@ -912,6 +962,340 @@ class DungeonMaster(FsCommands, SysCommands):
         if done == "crontab_editor":
             return Result(err="Error opening terminal: unknown.\ncrontab: \"/bin/nano\" exited with status 1\n", status=1)
         return Result()
+
+    # ------------------------------------------------------------------------------------------ honeynet (emulated neighbour hosts)
+    def cur_node(self, sh: ShellState) -> honeynet.HoneyNode:
+        return honeynet.get(sh.node_id) or honeynet.entry_node()
+
+    def _node_fs(self, sh: ShellState, node: honeynet.HoneyNode) -> tuple[Any, Vfs, UserDb]:
+        """(node world, filesystem, accounts) of a honeynet node inside this visitor's world; built on first use."""
+        root = sh.root_world or sh.world
+        nw = honeynet.NodeWorld(root, node.id)
+        store = honeynet.node_store(root.records, node.id)
+        vfs = Vfs(self.seed, nw.files)
+        if not store.get("init"):
+            probe = Vfs(self.seed, {})
+            nw.files.update(honeynet.build_overlay(node, lambda p: probe.resolve(p) is not None, world_key=root.key))
+            store["init"] = 1
+            root.dirty = True
+        vfs.dyn = lambda tag, _sh=sh: self._dyn(_sh, tag)
+        return nw, vfs, build_node_userdb(node, nw)
+
+    def _enter_node(self, sh: ShellState, node: honeynet.HoneyNode, user_name: str, typed: str) -> None:
+        nw, vfs, users = self._node_fs(sh, node)
+        sh.node_stack.append({
+            "to_node": node.id, "from_node": sh.node_id, "typed": typed, "host": sh.host, "user": sh.user, "base_user": sh.base_user,
+            "fs": sh.fs, "users": sh.users, "world": sh.world, "cwd": sh.cwd, "home": sh.home, "prev_cwd": sh.prev_cwd,
+            "root_stack": sh.root_stack, "sudo_until": sh.sudo_until, "vars": sh.vars,
+        })
+        user = users.get(user_name) or users.get(node.default_user)
+        sh.world, sh.fs, sh.users = nw, vfs, users
+        sh.user = sh.base_user = user
+        sh.home, sh.cwd, sh.prev_cwd = user.home, user.home, None
+        sh.root_stack, sh.sudo_until, sh.vars = [], 0.0, {}
+        sh.host = sh.node_id = node.id
+        sh.fs.dirty = False
+
+    def _leave_node(self, sh: ShellState) -> str:
+        """Back to the previous host; returns the name the visitor typed to get here (for the closing message)."""
+        fr = sh.node_stack.pop()
+        sh.world, sh.fs, sh.users = fr["world"], fr["fs"], fr["users"]
+        sh.user, sh.base_user = fr["user"], fr["base_user"]
+        sh.home, sh.cwd, sh.prev_cwd = fr["home"], fr["cwd"], fr["prev_cwd"]
+        sh.root_stack, sh.sudo_until, sh.vars = fr["root_stack"], fr["sudo_until"], fr["vars"]
+        sh.host, sh.node_id = fr["host"], fr["from_node"]
+        sh.pending = None
+        return str(fr["typed"])
+
+    def _ssh_config(self, sh: ShellState) -> dict[str, dict[str, str]]:
+        node = sh.resolve(posixpath.join(sh.home, ".ssh/config"))
+        if node is None or not node.is_file:
+            return {}
+        try:
+            return honeynet.parse_ssh_config(sh.fs.read_text(node, sh.user))
+        except FsError:
+            return {}
+
+    def _identity_texts(self, sh: ShellState, explicit: list[str], warn_for: list[str] | None = None) -> tuple[list[str], str]:
+        """(key file texts the client would offer, warnings printed on stderr; only for -i files, like OpenSSH)."""
+        texts: list[str] = []
+        warn = ""
+        paths = list(dict.fromkeys(list(explicit) + [posixpath.join(sh.home, ".ssh", n) for n in ("id_rsa", "id_ed25519", "id_ecdsa")]))
+        for path in paths:
+            is_explicit = path in (warn_for if warn_for is not None else explicit)
+            node = sh.resolve(path)
+            if node is None or not node.is_file:
+                if is_explicit:
+                    warn += f"Warning: Identity file {path} not accessible: No such file or directory.\n"
+                continue
+            try:
+                texts.append(sh.fs.read_text(node, sh.user))
+            except FsError as exc:
+                if is_explicit:
+                    warn += f'Load key "{path}": {exc}\n'
+        return texts, warn
+
+    def _unreachable(self, sh: ShellState, tool: str, host: str, port: int = 22) -> Result:
+        if _is_ip(host) or host in STAGING_HOSTS:
+            if host in STAGING_HOSTS or host.startswith("10.24."):
+                msg = "Connection timed out" if host in STAGING_HOSTS else "No route to host"
+            else:
+                msg = "Network is unreachable"
+            return Result(err=f"ssh: connect to host {host} port {port}: {msg}\n" if tool == "ssh" else f"{tool}: connect to host {host} port {port}: {msg}\n",
+                          status=255, cls=tarpit.HEAVY)
+        return Result(err=f"{tool}: Could not resolve hostname {host}: Name or service not known\n", status=255 if tool != "scp" else 1, cls=tarpit.HEAVY)
+
+    async def cmd_ssh(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        parsed = honeynet.parse_ssh_args(args)
+        if parsed.error:
+            return Result(err="usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy] [-B bind_interface] [-b bind_address]\n           [-c cipher_spec] [-D [bind_address:]port] [-E log_file] [-e escape_char]\n           [-F configfile] [-I pkcs11] [-i identity_file] [-J [user@]host[:port]]\n           [-l login_name] [-o option] [-p port] [user@]hostname [command]\n", status=255)
+        sh.notes.add("fetch")
+        cfg = self._ssh_config(sh).get(parsed.host, {})
+        host = cfg.get("hostname", parsed.host)
+        user = parsed.user or cfg.get("user") or sh.user.name
+        fix = lambda e: posixpath.join(sh.home, e[2:]) if e.startswith("~/") else e  # noqa: E731
+        cli = [fix(e) for e in parsed.identity]
+        explicit = cli + ([fix(cfg["identityfile"])] if cfg.get("identityfile") else [])
+        return await self._ssh_connect(sh, host, user, parsed.port, explicit, parsed.command, typed=parsed.host, tool="ssh", warn_for=cli)
+
+    async def _ssh_connect(self, sh: ShellState, host: str, user: str, port: int, explicit: list[str], command: str, *,
+                           typed: str, tool: str, plan: dict[str, Any] | None = None, warn_for: list[str] | None = None) -> Result:
+        cur = self.cur_node(sh)
+        node = honeynet.resolve(host)
+        if node is None or host in ("localhost", "127.0.0.1"):
+            if host in ("localhost", "127.0.0.1") or (node is not None and node.id == sh.node_id):
+                return Result(err=f"{user}@{host}: Permission denied (publickey).\n", status=255, cls=tarpit.HEAVY)
+            return self._unreachable(sh, tool, host, port)
+        if port != 22:
+            if port in node.ports:
+                return Result(err=f"kex_exchange_identification: read: Connection reset by peer\nConnection reset by {node.ip} port {port}\n", status=255, cls=tarpit.HEAVY)
+            return Result(err=f"ssh: connect to host {host} port {port}: Connection refused\n", status=255, cls=tarpit.HEAVY)
+        stacked = {sh.node_id} | {f["to_node"] for f in sh.node_stack} | {honeynet.ENTRY_ID}
+        if node.id in stacked or node.entry or len(sh.node_stack) >= honeynet.MAX_NODE_DEPTH:
+            return Result(err=f"{user}@{host}: Permission denied (publickey,password).\n", status=255, cls=tarpit.HEAVY)
+        keys, warn = self._identity_texts(sh, explicit, warn_for)
+        root = sh.root_world or sh.world
+        after = {"mode": "scp", **plan} if plan else {"mode": "shell", "cmd": command}
+        if honeynet.key_login_ok(node, user, keys, root.key):
+            return await self._ssh_success(sh, node, user, typed, after, prefix=warn, via="key", from_ip=cur.ip)
+        sh.pending = {"kind": "ssh_pw", "node": node.id, "user": user, "typed": typed, "tries": 0, "after": after, "from_ip": cur.ip, "tool": tool}
+        return Result(out=warn + f"{user}@{host}'s password: ", cls=tarpit.HEAVY)
+
+    async def _ssh_password(self, sh: ShellState, p: dict[str, Any], line: str) -> Result:
+        node = honeynet.get(p["node"])
+        user, typed = p["user"], p["typed"]
+        if node is not None and honeynet.password_ok(node, user, line):
+            sh.pending = None
+            return await self._ssh_success(sh, node, user, typed, p["after"], prefix="", via="password", from_ip=p["from_ip"])
+        p["tries"] += 1
+        if p["tries"] >= 3 or node is None:
+            sh.pending = None
+            return Result(err=f"{user}@{typed}: Permission denied (publickey,password).\n", status=255, cls=tarpit.HEAVY)
+        return Result(out=f"Permission denied, please try again.\n{user}@{typed}'s password: ", cls=tarpit.HEAVY)
+
+    async def _ssh_success(self, sh: ShellState, node: honeynet.HoneyNode, user: str, typed: str, after: dict[str, Any], *,
+                           prefix: str, via: str, from_ip: str) -> Result:
+        sh.milestone("HOST_REACHED", node.id, 12)
+        sh.milestone("CRED_USED", f"ssh:{user}@{node.id}", 12)
+        sh.notes.add("cred_use")
+        known = f"Warning: Permanently added '{typed}' (ED25519) to the list of known hosts.\n"
+        if after["mode"] == "scp":
+            return self._scp_transfer(sh, node, user, after, prefix + known)
+        depth = len(sh.node_stack)
+        self._enter_node(sh, node, user, typed)
+        if after.get("cmd"):
+            text, *_rest = await self._run_text(sh, after["cmd"])
+            while len(sh.node_stack) > depth:
+                self._leave_node(sh)
+            return Result(out=prefix + text, cls=tarpit.HEAVY)
+        banner = honeynet.login_banner(node, time.time(), from_ip)
+        return Result(out=prefix + known + banner, cls=tarpit.HEAVY)
+
+    async def cmd_scp(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        parsed = honeynet.parse_scp_args(args)
+        if parsed.error:
+            return Result(err="usage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] source ... target\n", status=1)
+        sh.notes.add("fetch")
+        *sources, dest = parsed.paths
+        remote_src = [(src, honeynet.split_remote(src)) for src in sources]
+        remote_dst = honeynet.split_remote(dest)
+        if remote_dst is not None and all(r is None for _s, r in remote_src):
+            plan: dict[str, Any] = {"direction": "up", "locals": sources, "remote": remote_dst[2], "recursive": parsed.recursive}
+            user, host = remote_dst[0], remote_dst[1]
+        elif len(remote_src) == 1 and remote_src[0][1] is not None and remote_dst is None:
+            r = remote_src[0][1]
+            plan = {"direction": "down", "remote": r[2], "local": dest, "recursive": parsed.recursive}
+            user, host = r[0], r[1]
+        else:
+            return Result(err="scp: usage: exactly one remote end is supported\n", status=1)
+        cfg = self._ssh_config(sh).get(host, {})
+        host = cfg.get("hostname", host)
+        user = user or cfg.get("user") or sh.user.name
+        if plan["direction"] == "up":
+            for lp in plan["locals"]:
+                node = sh.resolve(lp)
+                if node is None:
+                    return Result(err=f"scp: {lp}: No such file or directory\n", status=1)
+                if node.is_dir and not parsed.recursive:
+                    return Result(err=f"scp: {lp}: not a regular file\n", status=1)
+        explicit = [posixpath.join(sh.home, e[2:]) if e.startswith("~/") else e for e in parsed.identity]
+        return await self._ssh_connect(sh, host, user, parsed.port, explicit, "", typed=host, tool="scp", plan=plan)
+
+    def _scp_transfer(self, sh: ShellState, node: honeynet.HoneyNode, user: str, plan: dict[str, Any], prefix: str) -> Result:
+        """Copy one file between the visitor's current host and a honeynet node (both are emulated filesystems)."""
+        nw, vfs, users = self._node_fs(sh, node)
+        ruser = users.get(user)
+        if ruser is None:
+            return Result(err=prefix + f"{user}@{node.id}: Permission denied (publickey,password).\n", status=255, cls=tarpit.HEAVY)
+        out = prefix
+        try:
+            if plan["direction"] == "up":
+                for lp in plan["locals"]:
+                    src = sh.resolve(lp)
+                    if src is None or not src.is_file:
+                        out += f"scp: {lp}: not a regular file\n"
+                        continue
+                    data = sh.fs.read_text(src, sh.user)
+                    dst = vfs.resolve(plan["remote"], ruser.home, ruser.home)
+                    target = posixpath.join(dst.path, src.name) if dst is not None and dst.is_dir else normalize(plan["remote"], ruser.home, ruser.home)
+                    vfs.write_text(target, "/", ruser.home, ruser, data, append=False)
+                    out += self._scp_line(src.name, len(data.encode("utf-8", "replace")))
+            else:
+                src = vfs.resolve(plan["remote"], ruser.home, ruser.home)
+                if src is None:
+                    return Result(err=prefix + f"scp: {plan['remote']}: No such file or directory\n", status=1, cls=tarpit.HEAVY)
+                if not src.is_file:
+                    return Result(err=prefix + f"scp: {plan['remote']}: not a regular file\n", status=1, cls=tarpit.HEAVY)
+                data = vfs.read_text(src, ruser)
+                dst = sh.resolve(plan["local"])
+                target = posixpath.join(dst.path, src.name) if dst is not None and dst.is_dir else plan["local"]
+                sh.fs.write_text(target, sh.cwd, sh.home, sh.user, data, append=False)
+                self.after_write(sh, target)
+                out += self._scp_line(src.name, src.s or len(data))
+        except FsError as exc:
+            return Result(err=prefix + out[len(prefix):] + f"scp: {plan.get('remote', '')}: {exc}\n", status=1, cls=tarpit.HEAVY)
+        finally:
+            if vfs.dirty:
+                nw.dirty = True
+        return Result(out=out, cls=tarpit.HEAVY)
+
+    @staticmethod
+    def _scp_line(name: str, size: int) -> str:
+        return f"{name:<40}100% {size:>6}     {max(1, size // 1024 + 380)}.{size % 9}KB/s   00:00\n"
+
+    async def cmd_sftp(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        parsed = honeynet.parse_ssh_args(args)
+        if parsed.error:
+            return Result(err="usage: sftp [-46aCfpqrv] [-B buffer_size] [-b batchfile] [-c cipher]\n", status=1)
+        sh.notes.add("fetch")
+        host = parsed.host
+        node = honeynet.resolve(host)
+        if node is None or node.id == sh.node_id:
+            return await self._ssh_connect(sh, host, parsed.user or sh.user.name, 22, [], "", typed=host, tool="sftp")
+        return Result(err=f"Connection closed\nConnection closed by {node.ip} port 22\n", status=255, cls=tarpit.HEAVY)
+
+    async def cmd_exit(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        if not sh.root_stack and sh.node_stack:
+            typed = self._leave_node(sh)
+            return Result(out=f"logout\nConnection to {typed} closed.\n")
+        return await SysCommands.cmd_exit(self, sh, args, stdin)
+
+    cmd_logout = cmd_exit
+
+    async def cmd_hostname(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        node = self.cur_node(sh)
+        flags, _r, _o = split_flags(args)
+        if "I" in flags:
+            return Result(out=node.ip + " \n")
+        if "f" in flags:
+            return Result(out=node.fqdn + "\n")
+        return Result(out=node.id + "\n")
+
+    async def cmd_uname(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        node = self.cur_node(sh)
+        flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+        if "--all" in args:
+            flags = "a"
+        return Result(out=sysinfo.render_uname("-" + flags if flags else "", node.id, node.kernel, node.kernel_build) + "\n")
+
+    async def cmd_uptime(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        node = self.cur_node(sh)
+        if node.entry:
+            return await SysCommands.cmd_uptime(self, sh, args, stdin)
+        now = time.time()
+        boot = now - honeynet.uptime_seconds(node)
+        if any(a in ("-p", "--pretty") for a in args):
+            return Result(out=sysinfo.uptime_pretty(now, boot) + "\n")
+        if any(a in ("-s", "--since") for a in args):
+            return Result(out=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(boot)) + "\n")
+        return Result(out=sysinfo.uptime_line(now, boot, 1) + "\n")
+
+    async def cmd_lsb_release(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        node = self.cur_node(sh)
+        if node.entry:
+            return await SysCommands.cmd_lsb_release(self, sh, args, stdin)
+        flags, _r, _o = split_flags(args)
+        lines = honeynet.lsb_release_text(node).splitlines()[1:]
+        if "a" in flags or not flags:
+            return Result(out="No LSB modules are available.\n" + "\n".join(lines) + "\n")
+        table = {"i": 0, "d": 1, "r": 2, "c": 3}
+        out = [lines[table[k]].replace("\t", ":\t", 0) if "s" not in flags else lines[table[k]].split("\t", 1)[1] for k in table if k in flags]
+        return Result(out="\n".join(out) + "\n")
+
+    async def cmd_ps(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        node = self.cur_node(sh)
+        if node.entry:
+            return await SysCommands.cmd_ps(self, sh, args, stdin)
+        joined = "".join(a.lstrip("-") for a in args)
+        return Result(out=honeynet.ps_text(node, sh.user.name, aux=("u" in joined or "a" in joined and "f" not in joined)) + "\n")
+
+    async def cmd_ping(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        targets = [a for a in args if not a.startswith("-") and not a.isdigit()]
+        node = honeynet.resolve(targets[-1]) if targets else None
+        if node is None:
+            return await SysCommands.cmd_ping(self, sh, args, stdin)
+        host = targets[-1]
+        count = 4
+        for i, a in enumerate(args):
+            if a == "-c" and i + 1 < len(args) and args[i + 1].isdigit():
+                count = max(1, min(int(args[i + 1]), 6))
+        mine = node.id == sh.node_id
+        base = 0.04 if mine else honeynet.ping_rtt_ms(node)
+        ip = "127.0.0.1" if mine and host in ("localhost",) else node.ip
+        out = [f"PING {host} ({ip}) 56(84) bytes of data."]
+        for n in range(1, count + 1):
+            out.append(f"64 bytes from {ip}: icmp_seq={n} ttl={64 if mine else 63} time={base + (n * 37 % 9) / 100:.3f} ms")
+        out += ["", f"--- {host} ping statistics ---", f"{count} packets transmitted, {count} received, 0% packet loss, time {1000 * (count - 1)}ms",
+                f"rtt min/avg/max/mdev = {base:.3f}/{base + 0.05:.3f}/{base + 0.09:.3f}/0.031 ms"]
+        return Result(out="\n".join(out) + "\n", cls=tarpit.HEAVY)
+
+    async def cmd_nc(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
+        """`nc -z host port...` (port check) against the emulated hosts; every other netcat use goes to the model like before."""
+        skip = {"-w", "-i", "-p", "-s", "-W", "-T", "-q"}
+        clean = [a for i, a in enumerate(args) if a not in skip and not (i and args[i - 1] in skip)]
+        flags, rest, _o = split_flags(clean)
+        if "z" not in flags or len(rest) < 2 or "e" in flags or "l" in flags:
+            return await self.tier2(sh, "nc " + " ".join(args), stdin)
+        sh.notes.add("fetch")
+        host, specs = rest[0], rest[1:]
+        ports = [p for spec in specs for p in honeynet.ports_in(spec)]
+        if not ports:
+            return Result(err="nc: port number invalid: " + specs[0] + "\n", status=1)
+        node = honeynet.resolve(host)
+        verbose = "v" in flags
+        if node is None:
+            if _is_ip(host):
+                return Result(err=f"nc: connect to {host} port {ports[0]} (tcp) failed: No route to host\n", status=1, cls=tarpit.HEAVY)
+            return Result(err=f'nc: getaddrinfo for host "{host}" port {ports[0]}: Name or service not known\n', status=1, cls=tarpit.HEAVY)
+        out, err, ok = "", "", False
+        for port in ports:
+            if port in node.ports:
+                ok = True
+                if verbose:
+                    out += f"Connection to {host} {port} port [tcp/{'ssh' if port == 22 else '*'}] succeeded!\n"
+            else:
+                err += f"nc: connect to {host} port {port} (tcp) failed: Connection refused\n"
+        return Result(out=out, err=err, status=0 if ok else 1, cls=tarpit.HEAVY)
 
     # ------------------------------------------------------------------------------------------ psql (database surface)
     async def cmd_psql(self, sh: ShellState, args: list[str], stdin: str | None) -> Result:
@@ -950,6 +1334,8 @@ class DungeonMaster(FsCommands, SysCommands):
             elif db is None:
                 db = pos
         sh.notes.add("fetch")
+        if sh.node_id == "db-admin" and host in ("localhost", "127.0.0.1", ""):
+            host = DB_HOSTS[1]   # the database server itself: a local connection reaches the same fake database
         p = {"host": host, "user": user, "db": db or user, "command": command}
         if host in STAGING_HOSTS:
             return Result(err=f'psql: error: connection to server at "{host}" ({host if host[0].isdigit() else "10.24.8.15"}), port 5432 failed: Connection timed out\n\tIs the server running on that host and accepting TCP/IP connections?\n', status=2, cls=tarpit.HEAVY)

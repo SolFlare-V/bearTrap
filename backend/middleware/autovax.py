@@ -5,6 +5,7 @@ rule may go live:
 
 * the rule already passed the Nginx safety grammar (vaccinator.py): fixed line shapes, no attacker text, no private IPs;
 * a benign-traffic test: a rule that would also match normal requests is not applied, it is held for a person;
+* a rule aimed at a real server (target 'real') is never applied by the engine: it is always held for a person;
 * an hourly cap, so a flood of attacks cannot rewrite the gateway;
 * every auto rule expires (sooner when broad) and is renewed only when the attack is seen again;
 * one-click undo and a global pause switch stay with the defender;
@@ -42,6 +43,7 @@ DEFAULT_TTL_S = 24 * 3600
 BROAD_TTL_S = 6 * 3600
 BROAD_TOKEN_LEN = 4          # a signature alternative this short matches a lot of traffic
 SETTING_KEY = "auto_apply"
+REAL_HOLD_REASON = "Real server: needs a person's approval"
 
 # Requests a real visitor or the portal itself makes (as Nginx sees `$request_uri`). A rule that matches any of these
 # would block normal traffic, so it is held instead of applied.
@@ -87,6 +89,9 @@ def benign_matches(signature: str, corpus: Iterable[str] = BENIGN_URIS) -> list[
 def decide(rule: dict[str, Any], *, enabled: bool, applied_last_hour: int, cap_per_hour: int,
            extra_benign: Iterable[str] = ()) -> Decision:
     """Should this PENDING rule go live now?"""
+    if rule.get("target", "honeynet") != "honeynet":
+        # A real production server: never auto-applied, whatever the switch or the tests say. A person must approve.
+        return Decision("hold", REAL_HOLD_REASON)
     if not enabled:
         return Decision("skip", "auto-apply is paused")
     hits = benign_matches(rule.get("signature") or "", [*BENIGN_URIS, *extra_benign])

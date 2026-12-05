@@ -12,6 +12,13 @@ body,
   height: 100%;
 }
 
+/* The dashboard scrolls inside its own panes. Nothing may scroll the page itself (that produced a blank screen). */
+html,
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 body {
   background: rgb(var(--deck-900));
   color: rgb(var(--cloud));

@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildAttackPath } from '@/lib/attackPath.js';
 import { originChainIds, originSteps, originText } from '@/lib/demoInsights.js';
+import { honeynetGraph } from '@/lib/provenance.js';
 
 /**
  * The attacker's route through the fake world, hand-drawn as responsive SVG (no libraries).
@@ -149,6 +150,67 @@ function Chip({ x, y, text, color, icon, solid, anchorRight }) {
   );
 }
 
+
+// ---- simulated honeynet map: one node per emulated host, one edge per hop ------------------------------------------
+const HN_WIDE = { w: 960, h: 176, nodeW: 164, nodeH: 64, y: 92 };
+const HN_TALL = { w: 340, nodeW: 280, nodeH: 60, x: 44, gap: 26 };
+
+function HoneynetMap({ graph, wide, uid }) {
+  const arrow = `${uid}-hn`;
+  const n = graph.nodes.length;
+  const idx = Object.fromEntries(graph.nodes.map((nd, i) => [nd.id, i]));
+  const L = wide ? HN_WIDE : HN_TALL;
+  const h = wide ? HN_WIDE.h : 16 + n * (HN_TALL.nodeH + HN_TALL.gap);
+  const pos = (i) => (wide ? [12 + i * ((L.w - 24 - L.nodeW) / (n - 1)), L.y] : [L.x, 12 + i * (L.nodeH + L.gap)]);
+  const edgeD = (e) => {
+    const a = idx[e.from];
+    const b = idx[e.to];
+    const [ax, ay] = pos(a);
+    const [bx, by] = pos(b);
+    if (wide) {
+      const x1 = ax + L.nodeW / 2;
+      const x2 = bx + L.nodeW / 2;
+      const lift = 30 + 22 * Math.abs(b - a);
+      return `M ${x1} ${ay} C ${x1} ${ay - lift} ${x2} ${by - lift} ${x2} ${by}`;
+    }
+    if (b === a + 1) return `M ${ax + L.nodeW / 2} ${ay + L.nodeH} V ${by}`;
+    const lane = Math.max(6, 34 - 9 * (Math.abs(b - a) - 1));
+    return railLeft(ax, ay + L.nodeH / 2, by + L.nodeH / 2, lane);
+  };
+  return (
+    <svg
+      viewBox={`0 0 ${wide ? L.w : HN_TALL.w} ${h}`}
+      role="group"
+      aria-label={`${graph.label}: ${graph.hops} hop${graph.hops === 1 ? '' : 's'} between emulated hosts`}
+      className="mx-auto mt-1 block h-auto w-full font-board"
+      style={{ maxWidth: wide ? undefined : 560 }}
+    >
+      <defs>
+        <marker id={arrow} viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto">
+          <path d="M0 0 L10 5 L0 10 z" fill={c('sig-amber')} />
+        </marker>
+      </defs>
+      <g aria-hidden="true" fill="none">
+        {graph.edges.map((e) => (
+          <path key={e.id} d={edgeD(e)} stroke={c('sig-amber')} strokeWidth="2.75" strokeLinecap="round" markerEnd={`url(#${arrow})`} />
+        ))}
+      </g>
+      {graph.nodes.map((nd, i) => {
+        const [x, y] = pos(i);
+        const ink = nd.reached ? c('deck-800') : c('cloud-2');
+        const sub = nd.reached ? c('deck-800') : c('cloud-3');
+        return (
+          <g key={nd.id} transform={`translate(${x} ${y})`} role="img" aria-label={`${nd.id}, ${nd.ip}, emulated host. ${nd.reached ? 'Reached.' : 'Not reached.'}`} data-honeynode={nd.id}>
+            <rect width={L.nodeW} height={L.nodeH} rx="6" fill={nd.reached ? c('sig-amber') : c('deck-800')} stroke={nd.reached ? c('sig-amber') : c('cloud-3')} strokeWidth="1.75" strokeDasharray={nd.reached ? undefined : '6 4'} />
+            <text x="12" y={L.nodeH / 2 - 4} fontSize={FONT_LABEL} fontWeight="700" fill={ink}>{nd.id}</text>
+            <text x="12" y={L.nodeH / 2 + 15} fontSize={FONT_SUB} fill={sub}>{nd.ip} · emulated</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 const RULE_COLOR = { PENDING: c('sig-amber'), APPLIED: c('sig-ok') };
 const RULE_TEXT = { PENDING: 'PENDING', APPLIED: 'APPLIED', ROLLED_BACK: 'UNDONE', FAILED: 'FAILED' };
 
@@ -291,6 +353,7 @@ export default function AttackGraph({ session, milestones, events, canaries, rul
     return m;
   }, [path]);
 
+  const honeynet = useMemo(() => honeynetGraph(provenanceChain, milestones), [provenanceChain, milestones]);
   const layout = wide ? WIDE : TALL;
   const edgesSorted = [...path.edges].sort((a, b) => Number(a.active) - Number(b.active)); // active drawn last, on top
   const arrowOn = `${uid}-on`;
@@ -377,6 +440,13 @@ export default function AttackGraph({ session, milestones, events, canaries, rul
           );
         })}
       </svg>
+      {honeynet.hops > 0 && (
+        <div className="mt-3" data-testid="honeynet-map">
+          <p className="text-[14.5px] font-semibold text-hi">{honeynet.label}</p>
+          <p className="text-[13.5px] text-cloud-3">Each host below is an emulation inside BearTrap. The arrows are the hops the attacker made with ssh.</p>
+          <HoneynetMap graph={honeynet} wide={wide} uid={uid} />
+        </div>
+      )}
       {targetId && (
         <p className="mt-2 text-[13.5px] text-cloud-3">
           {traceTarget ? 'Origin trace is on. Select the final target again to clear it.' : 'Select the final target (marked FURTHEST) to trace it back to the entry.'}

@@ -10,6 +10,11 @@ networks:
   edge: {}
   backend_net:
     internal: true
+  # Fincore (the real service). Separate from edge/backend_net: the honeynet cannot reach it.
+  fincore_net:       # gateway <-> fincore app, INTERNAL
+    internal: true
+  fincore_db_net:    # fincore app <-> fincore-db, INTERNAL
+    internal: true
 
 volumes:
   ollama_models:   # llama3.2:1b weights (pulled once by ollama-init)
@@ -17,6 +22,9 @@ volumes:
   ghost_data:      # decoy writes (rw), backend reads (ro)
   vaccine_live:    # live auto_vaccine.conf: reloader writes (rw), nginx reads (ro)
   vaccine_exchange: # candidate rule + result.json: backend and reloader
+  fincore_pgdata:    # Fincore's own database (nothing from the honeytrap DB)
+  fincore_live:      # live fincore_hostile.conf: fincore-reloader writes (rw), fincore-gateway reads (ro)
+  fincore_exchange:  # hostile-list state + candidate + result: backend and fincore-reloader
 
 services:
   # One-shot: fixes ownership/modes on the shared named volumes, then exits.
@@ -167,6 +175,8 @@ services:
         condition: service_healthy
       init-perms:
         condition: service_completed_successfully
+      fincore-init-perms:
+        condition: service_completed_successfully
     environment:
       DATABASE_URL: postgresql://beartrap_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}@postgres:5432/${POSTGRES_DB}
       GHOST_DIR: /ghost
@@ -187,9 +197,13 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       DEMO_MODE: ${DEMO_MODE:-false}
       DASH_ALLOWED_HOSTS: ${DASH_ALLOWED_HOSTS:-}
+      FINCORE_EXCHANGE_DIR: /fincore_exchange
+      FINCORE_AUTO_ROUTE_HIGH_CONFIDENCE: ${FINCORE_AUTO_ROUTE_HIGH_CONFIDENCE:-false}
+      FINCORE_HOSTILE_TTL_S: ${FINCORE_HOSTILE_TTL_S:-21600}
     volumes:
       - ghost_data:/ghost:ro
       - vaccine_exchange:/exchange
+      - fincore_exchange:/fincore_exchange
     networks: [edge, backend_net]
     extra_hosts:
       - "host.docker.internal:host-gateway"   # reach a host-side Ollama
@@ -253,6 +267,142 @@ services:
     volumes:
       - vaccine_live:/etc/nginx/vaccine
       - vaccine_exchange:/exchange
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/watcher.alive -mmin -1 2>/dev/null)\""]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    tmpfs: ["/tmp:size=8m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------------------------------------
+  # Fincore Enterprise: the REAL service, plus the gateway that sends confirmed-hostile clients to the honeynet.
+  # Isolation: the honeynet (edge, backend_net) has no route to fincore or its database. The database sits on
+  # its own internal network that only the app joins; the app sits on an internal network that only the gateway
+  # joins. The gateway is the one component that touches both worlds, and it only proxies.
+  # ---------------------------------------------------------------------------------------------------------
+
+  # One-shot: prepares the two small volumes shared by the backend (writes candidates), the reloader and the gateway.
+  fincore-init-perms:
+    image: alpine:3.20
+    user: "0:0"
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        mkdir -p /live /exchange
+        [ -f /live/fincore_hostile.conf ] || printf '# managed by the BearTrap fincore router\n' > /live/fincore_hostile.conf
+        chown -R 101:101 /live
+        chmod 0755 /live
+        chmod 0644 /live/fincore_hostile.conf
+        chmod 0777 /exchange
+    volumes:
+      - fincore_live:/live
+      - fincore_exchange:/exchange
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  # Fincore's own Postgres: separate instance, role, password and data from the honeytrap database.
+  fincore-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fincore_owner
+      POSTGRES_PASSWORD: ${FINCORE_DB_ADMIN_PASSWORD:?set FINCORE_DB_ADMIN_PASSWORD in .env}
+      POSTGRES_DB: fincore
+      FINCORE_APP_DB_PASSWORD: ${FINCORE_APP_DB_PASSWORD:?set FINCORE_APP_DB_PASSWORD in .env}
+    volumes:
+      - fincore_pgdata:/var/lib/postgresql/data
+      - ./fincore/db/init:/docker-entrypoint-initdb.d:ro
+    networks: [fincore_db_net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 100
+    restart: unless-stopped
+
+  fincore:
+    build: ./fincore
+    image: beartrap-fincore:local
+    depends_on:
+      fincore-db:
+        condition: service_healthy
+    environment:
+      FINCORE_DATABASE_URL: postgresql://fincore_app:${FINCORE_APP_DB_PASSWORD:?set FINCORE_APP_DB_PASSWORD in .env}@fincore-db:5432/fincore
+      FINCORE_SESSION_SECRET: ${FINCORE_SESSION_SECRET:?set FINCORE_SESSION_SECRET in .env}
+      FINCORE_DEMO_PASSWORD: ${FINCORE_DEMO_PASSWORD:-}
+      FINCORE_COOKIE_SECURE: ${FINCORE_COOKIE_SECURE:-false}
+    networks: [fincore_net, fincore_db_net]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 100
+    restart: unless-stopped
+
+  # Public entry point for real users. Proxies to fincore; proxies (not redirects) to the honeynet portal for
+  # approved hostile addresses, bait paths and attack signatures.
+  fincore-gateway:
+    build: ./fincore/gateway
+    image: beartrap-fincore-gateway:local
+    depends_on:
+      fincore-init-perms:
+        condition: service_completed_successfully
+      fincore:
+        condition: service_started
+    ports:
+      - "${FINCORE_PORT:-8082}:8082"
+    volumes:
+      - fincore_live:/etc/nginx/fincore:ro
+    networks: [fincore_net, edge]    # edge only to reach the honeynet portal (nginx:8080)
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8082/gateway-health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 100
+    restart: unless-stopped
+
+  # Validates and applies the hostile list. Same pattern as nginx-reloader: shares the gateway's PID namespace,
+  # no network, no capabilities.
+  fincore-reloader:
+    build: ./fincore/gateway
+    image: beartrap-fincore-gateway:local
+    entrypoint: ["/bin/sh", "/usr/local/bin/fincore_reload_watcher.sh"]
+    depends_on:
+      fincore-gateway:
+        condition: service_healthy
+    pid: "service:fincore-gateway"
+    network_mode: none
+    volumes:
+      - fincore_live:/etc/nginx/fincore
+      - fincore_exchange:/exchange
     healthcheck:
       test: ["CMD-SHELL", "test -n \"$$(find /tmp/watcher.alive -mmin -1 2>/dev/null)\""]
       interval: 10s

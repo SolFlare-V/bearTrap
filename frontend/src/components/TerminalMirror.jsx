@@ -30,7 +30,7 @@ export default function TerminalMirror({ events, session }) {
   }, [rows.length]);
 
   return (
-    <section aria-label="Terminal mirror" className="flex min-h-0 min-w-0 flex-col rounded-[8px] border border-deck-600 bg-deck-900">
+    <section aria-label="Terminal mirror" className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[8px] border border-deck-600 bg-deck-900">
       <header className="flex items-center gap-2 border-b border-deck-600 px-3 py-2">
         <Terminal className="h-4 w-4 text-cloud-3" aria-hidden="true" />
         <h3 className="font-boardc text-[16px] font-semibold text-hi">What the attacker sees</h3>

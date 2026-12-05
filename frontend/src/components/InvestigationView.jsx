@@ -5,6 +5,7 @@ import IntentBadge from '@/components/IntentBadge.jsx';
 import { intentView, returningNote } from '@/lib/demoInsights.js';
 import { buildAttackPath } from '@/lib/attackPath.js';
 import { redactText } from '@/lib/caseStory.js';
+import { honeynetGraph } from '@/lib/provenance.js';
 
 const FETCH_OPTS = { credentials: 'same-origin' };
 
@@ -215,6 +216,11 @@ export default function InvestigationView({ session, onOpenTab, onUnauthorized }
                 onSelectNode={(nodeId) => setPick({ forId: sid, nodeId })}
               />
             </div>
+            {honeynetGraph(dossier?.provenance_chain, milestones).hops > 0 && (
+              <p className="mt-3 text-[14px] text-cloud-2">
+                Simulated honeynet (emulated hosts): the hosts this attacker hopped to are emulations inside BearTrap. No real machine was reached.
+              </p>
+            )}
             {path.totals.reached === 0 && (
               <p className="mt-3 text-[15px] text-cloud-2">This attacker has not got past the front door yet. Nothing on the route is reached.</p>
             )}

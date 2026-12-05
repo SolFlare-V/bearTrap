@@ -24,7 +24,10 @@ def build_router(require_defender: Callable[..., None]) -> APIRouter:
 
     @router.get("/status")
     async def status(request: Request) -> dict[str, Any]:
-        return await request.app.state.autovax.status()
+        out = await request.app.state.autovax.status()
+        pending = await database.list_rules(request.app.state.pool, status="PENDING", limit=200)
+        out["pending_real"] = sum(1 for r in pending if r.get("target") == "real")
+        return out
 
     @router.post("/auto-apply")
     async def set_auto_apply(body: AutoApplyRequest, request: Request) -> dict[str, Any]:
@@ -33,9 +36,9 @@ def build_router(require_defender: Callable[..., None]) -> APIRouter:
 
     @router.get("/activity")
     async def activity(request: Request, limit: int = 60) -> dict[str, Any]:
-        """Newest-first audit entries plus the rules the engine applied or is holding, each with its expiry."""
+        """Newest-first audit entries plus the rules the engine applied or is holding (and every real-server rule), each with its target and expiry."""
         pool = request.app.state.pool
-        rules = [r for r in await database.list_rules(pool, limit=200) if r.get("auto") or r.get("hold_reason")]
+        rules = [r for r in await database.list_rules(pool, limit=200) if r.get("auto") or r.get("hold_reason") or r.get("target") == "real"]
         return {"status": await request.app.state.autovax.status(), "audit": await database.list_audit(pool, limit), "rules": rules}
 
     @router.get("/bundle")

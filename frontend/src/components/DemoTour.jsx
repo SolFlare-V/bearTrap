@@ -13,6 +13,7 @@ const WATCH = {
   human: 'Watch the marker slide along the attack map: backups, credential, database, persistence. A canary alert fires at the end.',
   agent: 'Watch for the AI agent suspected banner in the dossier and a model probe blocked entry in the Live Feed.',
   scanner: 'Watch the scanner probes land on fake file routes and the injection payloads get drafted into rules.',
+  pivot: 'Watch the Investigation view: the attacker finds the SSH key, then hops app-02 then db-admin. Each hop is an emulated host on the simulated honeynet.',
 };
 
 export default function DemoTour({ onSelectSession, onUnauthorized }) {

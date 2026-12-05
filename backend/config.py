@@ -66,6 +66,10 @@ class Settings:
     dash_allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "::1")
     session_max_time_s: int = 1800
     session_idle_s: int = 900
+    # Fincore gateway routing (see middleware/fincore_router.py). Auto-approval covers only zero-false-positive signals.
+    fincore_exchange_dir: str = "/fincore_exchange"
+    fincore_auto_route_high_confidence: bool = False
+    fincore_hostile_ttl_s: int = 6 * 3600
 
     @property
     def llm_configured(self) -> bool:
@@ -119,4 +123,7 @@ def load_settings() -> Settings:
         dash_allowed_hosts=("localhost", "127.0.0.1", "::1") + extra_hosts,
         session_max_time_s=int(_float_env("SESSION_MAX_TIME_S", 1800)),
         session_idle_s=int(_float_env("SESSION_IDLE_S", 900)),
+        fincore_exchange_dir=os.environ.get("FINCORE_EXCHANGE_DIR", "/fincore_exchange").strip() or "/fincore_exchange",
+        fincore_auto_route_high_confidence=_bool_env("FINCORE_AUTO_ROUTE_HIGH_CONFIDENCE", False),
+        fincore_hostile_ttl_s=int(_float_env("FINCORE_HOSTILE_TTL_S", 6 * 3600)),
     )

@@ -312,10 +312,46 @@ wsl -d Ubuntu -- bash -c "cd /mnt/d/Projects/VIT && bash scripts/verify_browser.
 | Everything restarted by itself (WSL) | WSL idles out when no terminal is open. Keep an Ubuntu window open. |
 | Docker image downloads fail with a DNS error | Retry; it is a transient network error. |
 
+## Real server and honeynet routing
+
+Beside the honeypot, the stack ships a small REAL service, **Fincore Enterprise** (`fincore/`: login with scrypt-hashed
+passwords, accounts, transactions, its own Postgres). Real users use it at `http://localhost:8082` (`FINCORE_PORT`).
+That port is a gateway (`fincore-gateway`, Nginx). It proxies to Fincore, and proxies the same URL (no redirect, no
+extra header) to the honeynet portal on `nginx:8080` for:
+
+- an address on the approved hostile list (`fincore_hostile.conf`, sticky by client address),
+- a request to a bait path no real user touches (`/.env`, `/.git/...`, `/wp-login.php`, `/phpmyadmin`, `/backup.zip`, `/server-status`, ...),
+- a request with a known attack signature or a scanner User-Agent. These two move only that one request.
+
+How an address gets on the list: the engine adds it when a **honeytoken** is used (planted credential, canary beacon), or a
+defender adds it through `POST /api/fincore/hostile` (sources `bait_path` or `honeytoken` only). Entries start **pending**;
+a logged-in defender approves them in the dashboard (Vaccines tab, "Real server routing") or by `POST /api/fincore/hostile/{ip}/approve`.
+`FINCORE_AUTO_ROUTE_HIGH_CONFIDENCE=true` auto-approves only those two zero-false-positive signals (default `false`).
+Entries expire (approved after `FINCORE_HOSTILE_TTL_S`, default 6 h; pending after 24 h) and **Remove** sends the address
+straight back to the real server. Private, loopback, link-local, CGNAT, multicast and reserved addresses are never accepted,
+by the engine or by the sidecar. The list reaches the gateway the same way vaccine rules reach the portal: the engine writes a
+candidate to a shared volume and `fincore-reloader` (no network, no capabilities) checks it against a strict grammar, runs `nginx -t`
+and reloads.
+
+Isolation: Fincore and its database sit on internal Docker networks the honeynet is not on; the honeytrap database, roles and
+secrets are not shared. The gateway is the only component on both sides, and it only proxies.
+
+Assumptions, stated honestly:
+
+- Honeynet nodes are **emulated** (a language-model shell and fake services); there is no real second server behind them.
+- Routing is by **high-confidence signals only**. Anything weaker (scanner-looking traffic, a single odd request) is never put on
+  the list. A signature or bait hit sends that one request to the honeynet, never later requests.
+- There is **no hack-back**: nothing is ever sent to an attacker's machine, and the honeynet never reaches Fincore.
+- The gateway can only recognise a client by the address it sees. Behind Docker Desktop's NAT, or a load balancer that does not preserve
+  the client address, every visitor may look like a private address; those are never routed, so only per-request triggers work there.
+- The honeynet portal records the address it receives from its own Nginx, which is the gateway for proxied requests, unless
+  the portal Nginx is told to trust the gateway's `X-Fincore-Client` header.
+
 ## Project layout
 
 ```
 backend/            FastAPI engine: Dungeon Master shell, tarpit, LLM router, database
+fincore/            Real "Fincore Enterprise" demo service, its database schema and the routing gateway
 decoy-container/    Ghost Admin (no-network decoy) and its image
 frontend/           React + Vite + Tailwind: attacker portal and defender dashboard (built inside the nginx image)
 nginx/              Gateway config, rate limits, vaccination sidecar

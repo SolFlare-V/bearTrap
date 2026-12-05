@@ -39,6 +39,19 @@ const LAYERS = [
   ['Your servers', 'Export rules, detections and a checklist to protect the real ones.'],
 ];
 
+/** Small badge saying which server a rule is aimed at. */
+export function TargetBadge({ target }) {
+  const real = target === 'real';
+  return (
+    <span
+      aria-label={real ? 'Target: real server' : 'Target: honeynet'}
+      className={`rounded-sm px-1.5 py-0.5 text-[12.5px] font-semibold ${real ? 'bg-deck-700 text-sig-amber' : 'bg-deck-700 text-cloud-2'}`}
+    >
+      {real ? 'Real server' : 'Honeynet'}
+    </span>
+  );
+}
+
 function download(name, text, type = 'text/plain') {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');
@@ -52,7 +65,7 @@ function download(name, text, type = 'text/plain') {
  * Defence activity: what the engine applied by itself, what it held back and why, the pause switch, the audit trail,
  * and the rules a real server can use. Everything shown comes from the engine's records.
  */
-export default function DefenceCenter({ rules = [], verified = [], onUnauthorized, onUndo }) {
+export default function DefenceCenter({ rules = [], verified = [], onUnauthorized, onUndo, onApprove }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -168,7 +181,7 @@ export default function DefenceCenter({ rules = [], verified = [], onUnauthorize
               {live.map((r) => (
                 <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 text-[15px] text-cloud">
                   <span>
-                    <span className="font-board text-sig-amber">{r.attack}</span> rule #{r.id}, expires {expiresIn(r.expires_at)}
+                    <span className="font-board text-sig-amber">{r.attack}</span> rule #{r.id} <TargetBadge target={r.target} />, expires {expiresIn(r.expires_at)}
                   </span>
                   {onUndo && (
                     <button type="button" onClick={() => onUndo(r.id).then(load)} className="rounded border border-deck-500 px-2.5 py-1 text-[13.5px] font-semibold text-cloud hover:border-cloud-3 hover:bg-deck-700">
@@ -185,8 +198,20 @@ export default function DefenceCenter({ rules = [], verified = [], onUnauthorize
           ) : (
             <ul className="mt-1 space-y-1.5">
               {held.map((r) => (
-                <li key={r.id} className="text-[15px] text-cloud">
-                  <span className="font-board text-sig-amber">{r.attack}</span> rule #{r.id}: {r.hold_reason}
+                <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 text-[15px] text-cloud">
+                  <span>
+                    <span className="font-board text-sig-amber">{r.attack}</span> rule #{r.id} <TargetBadge target={r.target} />: {r.hold_reason}
+                  </span>
+                  {onApprove && r.target === 'real' && (
+                    <button
+                      type="button"
+                      aria-label={`Approve real server rule ${r.id}`}
+                      onClick={() => Promise.resolve(onApprove(r.id)).then(load)}
+                      className="rounded border border-deck-500 px-2.5 py-1 text-[13.5px] font-semibold text-cloud hover:border-cloud-3 hover:bg-deck-700"
+                    >
+                      Approve
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>

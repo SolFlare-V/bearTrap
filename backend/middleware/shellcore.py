@@ -71,9 +71,15 @@ class ShellState:
     last_llm_provider: str | None = None
     notes: set[str] = field(default_factory=set)      # per-line flags such as "persistence"
     probe_info: str = ""                              # why the last line was flagged as an attempt to steer the model
+    host: str = HOSTNAME                              # hostname of the emulated node the visitor is on (honeynet)
+    node_id: str = HOSTNAME                           # honeynet node id (entry host unless the visitor used ssh)
+    node_stack: list[dict[str, Any]] = field(default_factory=list)   # frames of the hosts the visitor came from
+    root_world: Any = None                            # the visitor's own world (sh.world is a NodeWorld on a pivot host)
 
     def __post_init__(self) -> None:
         self.base_user = self.user
+        if self.root_world is None:
+            self.root_world = self.world
         self.cwd = self.user.home
         self.home = self.user.home
 
@@ -87,7 +93,7 @@ class ShellState:
             return self.vars[name]
         env = {
             "HOME": self.home, "USER": self.user.name, "LOGNAME": self.user.name, "PWD": self.cwd,
-            "SHELL": self.user.shell, "HOSTNAME": HOSTNAME, "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
+            "SHELL": self.user.shell, "HOSTNAME": self.host, "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
             "PATH": ":".join(PATH_DIRS), "OLDPWD": self.prev_cwd or "", "SHLVL": "1", "UID": str(self.user.uid),
             "MAIL": f"/var/mail/{self.user.name}",
         }
@@ -120,7 +126,7 @@ class ShellState:
         elif self.home != "/" and shown.startswith(self.home + "/"):
             shown = "~" + shown[len(self.home):]
         sign = "#" if self.user.is_root else "$"
-        return f"{self.user.name}@{HOSTNAME}:{shown}{sign} "
+        return f"{self.user.name}@{self.host}:{shown}{sign} "
 
 
 # --------------------------------------------------------------------------------------------------------------

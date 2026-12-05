@@ -23,7 +23,7 @@ export default function DemoSplit({ session, events, detail, verified }) {
   );
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto bg-deck-900 p-5">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden bg-deck-900 p-5 [&>*]:shrink-0">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <h2 className="font-boardc text-2xl font-semibold text-hi">Split-screen demo</h2>
         <p className="text-[15px] text-cloud-2">
@@ -40,7 +40,7 @@ export default function DemoSplit({ session, events, detail, verified }) {
         </p>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid shrink-0 grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="flex h-[22rem] min-h-0 flex-col lg:h-[28rem]">
           <p className="mb-1 text-[13px] font-medium uppercase tracking-wide text-cloud-3">Attacker</p>
           <div className="flex min-h-0 flex-1 flex-col [&>section]:flex-1">

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
-import DefenceCenter from '@/components/DefenceCenter.jsx';
+import DefenceCenter, { TargetBadge } from '@/components/DefenceCenter.jsx';
 import { effortView } from '@/lib/demoInsights.js';
 
 const STATUS_META = {
@@ -135,7 +135,7 @@ export default function VaccinePanel({
         </section>
       )}
 
-      <DefenceCenter rules={rules} verified={verified} onUnauthorized={onUnauthorized} onUndo={onUndo} />
+      <DefenceCenter rules={rules} verified={verified} onUnauthorized={onUnauthorized} onUndo={onUndo} onApprove={handleApprove} />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -194,6 +194,7 @@ export default function VaccinePanel({
                     <span className={`rounded-sm px-2 py-0.5 text-[13px] font-bold ${st.cls}`}>
                       {st.label}
                     </span>
+                    <TargetBadge target={rule.target} />
                     {rule.auto && rule.status === 'APPLIED' && (
                       <span className="rounded-sm bg-deck-700 px-2 py-0.5 text-[13px] font-semibold text-cloud">Automatic</span>
                     )}
@@ -223,6 +224,7 @@ export default function VaccinePanel({
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleApprove(rule.id)}
+                        aria-label={rule.target === 'real' ? `Approve real server rule ${rule.id}` : undefined}
                         className="inline-flex items-center gap-1.5 rounded bg-fill-amber px-3.5 py-1.5 text-[14.5px] font-bold text-strip-ink transition-colors hover:brightness-110 disabled:opacity-50"
                       >
                         {rule.status === 'FAILED' ? (

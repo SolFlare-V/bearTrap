@@ -39,6 +39,8 @@ from routes import defense as defense_routes
 from routes import reality as reality_routes
 from routes import learn as learn_routes
 from routes import demo as demo_routes
+from routes import fincore as fincore_routes
+from middleware.fincore_router import FincoreRouter
 from ws_manager import DashboardHub
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -81,6 +83,12 @@ async def lifespan(app: FastAPI):
         probe_base=settings.gateway_probe_url or None,
     )
     app.state.autovax.start_sweeper()
+    app.state.fincore = FincoreRouter(
+        settings.fincore_exchange_dir,
+        auto_route=settings.fincore_auto_route_high_confidence,
+        ttl_s=settings.fincore_hostile_ttl_s,
+    )
+    app.state.fincore.start_sweeper()
     await canaries.ensure_planted_credentials(app.state.pool)
     app.state.warmup = asyncio.create_task(_warmup_llm(router))
     app.state.sweeper = asyncio.create_task(_session_sweeper(app))
@@ -93,6 +101,7 @@ async def lifespan(app: FastAPI):
         app.state.warmup.cancel()
         app.state.sweeper.cancel()
         await app.state.autovax.stop()
+        await app.state.fincore.stop()
         await app.state.demo.stop()
         await router.aclose()
         await app.state.pool.close()
@@ -331,6 +340,7 @@ async def _post_event_intelligence(
         user_agent=session.get("user_agent") or "",
     )
     if matched_cred is not None:
+        await app.state.fincore.report(session.get("ip"), "honeytoken", "planted credential used")  # pending until a defender approves
         ms = await database.record_milestone(
             pool, sid, "CRED_USED", f"canary:{matched_cred['placement']}", 12
         )
@@ -574,6 +584,7 @@ async def canary_beacon(beacon_path: str, request: Request) -> Response:
     ua = request.headers.get("user-agent", "")
     canary = await database.trigger_canary_by_id(app.state.pool, canary_uuid, hit_ip=ip, hit_ua=ua)
     if canary is not None:
+        await app.state.fincore.report(ip, "honeytoken", "canary beacon opened")
         sess_id = canary.get("session_id")
         if sess_id:
             sess = await database.get_session(app.state.pool, sess_id)
@@ -772,7 +783,7 @@ async def ws_terminal(websocket: WebSocket, session_id: str) -> None:
                 app.state.hub,
                 current,
                 event_type="SHELL_CMD",
-                input_payload=cmd_clean,
+                input_payload=(f"[{reply.node}] {cmd_clean}" if len(getattr(reply, 'node_path', ()) or ()) > 1 else cmd_clean),
                 response_text=reply.body.replace("\r\n", "\n").strip() or "(no output)",
                 source=reply.source,
                 started_monotonic=t0,
@@ -1198,6 +1209,7 @@ app.include_router(demo_routes.build_router(require_defender))
 app.include_router(defense_routes.build_router(require_defender))
 app.include_router(reality_routes.build_router(require_defender))
 app.include_router(learn_routes.build_router(require_defender))
+app.include_router(fincore_routes.build_router(require_defender))
 app.include_router(
     decoy_routes.build_router(
         decoy_routes.DecoyContext(

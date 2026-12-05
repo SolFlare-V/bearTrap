@@ -348,13 +348,13 @@ def render_ss(is_root: bool) -> str:
     return "\n".join(lines)
 
 
-def render_uname(flags: str) -> str:
+def render_uname(flags: str, hostname: str = HOSTNAME, kernel: str = KERNEL, build: str = KERNEL_BUILD) -> str:
     if not flags or flags == "-s":
         return "Linux"
-    parts = {"s": "Linux", "n": HOSTNAME, "r": KERNEL, "v": KERNEL_BUILD, "m": "x86_64", "p": "x86_64", "i": "x86_64", "o": "GNU/Linux"}
+    parts = {"s": "Linux", "n": hostname, "r": kernel, "v": build, "m": "x86_64", "p": "x86_64", "i": "x86_64", "o": "GNU/Linux"}
     letters = flags.lstrip("-")
     if "a" in letters:
-        return f"Linux {HOSTNAME} {KERNEL} {KERNEL_BUILD} x86_64 x86_64 x86_64 GNU/Linux"
+        return f"Linux {hostname} {kernel} {build} x86_64 x86_64 x86_64 GNU/Linux"
     return " ".join(parts[c] for c in "snrvmpio" if c in letters) or "Linux"
 
 

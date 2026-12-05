@@ -5,7 +5,7 @@ portal, open the web terminal over the WebSocket, type commands. Nothing is exec
 into the simulated shell like any other attacker input.
 
 Safety:
-  * Only the four fixed personas below can run. The caller picks a persona name, never a command.
+  * Only the five fixed personas below can run. The caller picks a persona name, never a command.
   * One run at a time, and the whole run is capped by a wall-clock timeout.
   * Each persona uses a documentation-range IP (RFC 5737), so a demo can never touch a real address.
   * The engine reaches itself on loopback, so the demo works with no outside network.
@@ -120,6 +120,30 @@ PERSONAS: dict[str, Persona] = {
             "exit",
         ),
         pace_s=0.8,
+    ),
+    "pivot": Persona(
+        key="pivot",
+        label="Lateral mover",
+        blurb="Quiet intruder who finds the planted SSH key, then hops across the simulated honeynet: app-02, then db-admin.",
+        ip="198.51.100.141",
+        user_agent="Mozilla/5.0 (X11; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0",
+        login=(("admin", "admin123"),),
+        commands=(
+            "whoami",
+            "hostname",
+            "ls -la ~/.ssh",
+            "cat ~/.ssh/config",
+            "ssh deploy@app-02",
+            "hostname",
+            "cat /opt/fincore-app/.env",
+            "ssh svc_payroll@db-admin",
+            "hostname",
+            "ls /srv/pg_dumps",
+            "exit",
+            "exit",
+            "exit",
+        ),
+        pace_s=1.0,
     ),
 }
 
