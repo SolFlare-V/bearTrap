@@ -73,6 +73,20 @@ server. The defender watches it live, replays it, and approves a one-click Nginx
 | **Defence bundle** | The dashboard exports what the trap learned for real servers: Nginx rules, Sigma detections, a burned-credential watchlist (SHA-256 only) and a hardening checklist. These are text files for a person to review; nothing is deployed from the dashboard. |
 | **Safe by design** | Decoy container: no network, read-only filesystem, no capabilities. Database not published. Per-IP rate limits and security headers on the gateway. |
 
+### From attack to defence
+
+What the trap sees, what it does to keep the attacker busy, and what a real server should do about it.
+
+| Attack seen | What the trap does | Defence produced |
+|---|---|---|
+| SQL injection (`union select`, `1=1`) | The fake login "works"; the fake `psql` answers from seeded data | Nginx rule (auto-applied after the normal-traffic test), Sigma detection, "use prepared statements" checklist items |
+| Script injection (XSS) | Logged and tagged; decoy pages stay inert | Nginx rule, Sigma detection, CSP and cookie-flag checklist items |
+| Path traversal and file probes (`../`, `/etc/passwd`, `/.env`, `/.git/config`) | Decoy routes return believable files carrying canaries | Nginx rule, checklist: no secrets under the web root |
+| Reverse shell and remote execution attempts | The fake shell answers; nothing runs | Nginx rule, checklist: block outbound traffic, no shell from web processes |
+| Credential reuse (the planted database password) | The login "succeeds" in the fake world; honeytoken trace shows where it was used | Burned-credential watchlist (SHA-256), rotate-the-real-account advice |
+| Automated AI agents | A hidden instruction in a bait file reveals agents that obey it; **AI agent suspected** is shown | The finding is shown on the dashboard; no rule is drafted from it |
+| Attempts to steer our own AI | Stopped before the model; the attacker sees a normal shell error | **Model probe blocked** counter and a redacted record |
+
 ### Status
 
 | Phase | Scope | State |
@@ -85,7 +99,9 @@ server. The defender watches it live, replays it, and approves a one-click Nginx
 | 6 Hardening and demo | Attacker simulator (`tools/attacker_sim.py`), verification suites, final checks | Done |
 | 7 Defender experience and hardening | Overview and attack map, session story, terminal mirror, guided demo, accessibility pass, CSP and cookie hardening, lint and CI | Done |
 
-Known limits: the language model needs Ollama (and optionally a Gemini key); without them the shell falls back to cached and rule-based answers. Auto-applied rules protect the gateway that runs BearTrap; applying them to other servers is a manual step using the defence bundle. Attacker classification and the guard's catch rate are measured on our own test cases, not on a public benchmark.
+Known limits: the language model needs Ollama (and optionally a Gemini key); without them the shell falls back to cached and rule-based answers. Auto-applied rules protect the gateway that runs BearTrap; applying them to other servers is a manual step using the defence bundle. Attacker classification and the guard's catch rate are measured on our own test cases, not on a public benchmark. The saved red-team run is in [docs/red-team-run.txt](docs/red-team-run.txt) (held-out catch rate 80% on 15 phrases; the misses are listed).
+
+Not built yet: a split-screen presentation view, animated attack-graph transitions, STIX export, a behavioural fingerprint, and a hosted offline-model bundle. The Modern Cyber font is intentionally not used (personal-use licence).
 
 Full plan: [docs/FINAL_PLAN.md](docs/FINAL_PLAN.md) · Build log: [progress/progress.md](progress/progress.md)
 
@@ -209,6 +225,8 @@ Generate random values in PowerShell:
 ```
 
 Use the same command to generate `POSTGRES_PASSWORD` and `APP_DB_PASSWORD` (two different values). The database is never published to the host.
+
+**Shortcut for a demo:** `powershell -ExecutionPolicy Bypass -File .\demo.ps1` starts the stack, waits until it answers and prints the addresses. The five-minute walkthrough is in [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md). Sessions from documentation-range addresses are the guided demo's, are labelled **Simulated**, and can be removed with Overview > Guided demo > Clear demo data.
 
 ### 2. Start everything
 
