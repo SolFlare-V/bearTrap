@@ -1,5 +1,5 @@
 # Build Stage 1: compile two strictly isolated React bundles (portal vs dashboard)
-FROM node:20-alpine AS frontend-builder
+FROM node:25-alpine AS frontend-builder
 WORKDIR /build
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
